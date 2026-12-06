@@ -964,6 +964,9 @@ body.fabs-away .fab-row, body.fabs-away .help-fab { transform: translateY(140%);
 .btn.smart-btn { border-color: #0891b2; color: #0e7490; }
 .btn.smart-btn.on { background: #0891b2; border-color: #0891b2; color: #fff; }
 .chip.drive { background: #ffe4e6; border-color: #fb7185; color: #9f1239; font-weight: 700; }
+button.chip.drive { font: inherit; font-size: 12px; font-weight: 700; cursor: pointer; white-space: normal; border-radius: 12px; text-align: left; display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.chip.drive .chip-go { background: #e11d48; color: #fff; border-radius: 6px; padding: 1px 7px; white-space: nowrap; }
+button.chip.drive:active { transform: scale(.97); }
 @media (prefers-color-scheme: dark) {
   .btn.smart-btn:not(.on) { color: #67e8f9; }
   .chip.drive { background: #3b0d17; color: #fda4af; }

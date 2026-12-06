@@ -6,7 +6,7 @@ import { SUPABASE_URL, SUPABASE_ANON_KEY, LOGIN_DOMAIN, VAPID_PUBLIC_KEY } from 
 // ---------------------------------------------------------------------
 // Shown in the help sheet, so anyone can check their phone has the latest app.
 // Keep in step with the ?v= in index.html.
-const APP_VERSION = '163';
+const APP_VERSION = '164';
 const BUCKET = 'vehicle-photos';
 const PURGE_DAYS = 30;
 
@@ -1483,7 +1483,7 @@ function cardHTML(v) {
   }
   if (yardToDo(v)) chips.push(`<span class="chip viewing">🧽 ${v.yard_state === 'doing' ? `REFRESHING · ${esc(nameOf(v.yard_by))}` : 'REFRESH'}</span>`);
   // 30+ days in stock without a drive: only the sales team, who take it out (054_*.sql)
-  if (canTestdrive() && needsDrive(v)) chips.push(`<span class="chip drive">🚗 ${esc(driveText(v))} — take it for a drive</span>`);
+  if (canTestdrive() && needsDrive(v)) chips.push(`<button type="button" class="chip drive" data-act="drive" title="Tap when you’ve taken it for a drive">🚗 ${esc(driveText(v))} — take it for a drive <span class="chip-go">Driven? ›</span></button>`);
   if (inDent(v)) chips.push(`<span class="chip hold">DENT${v.dent_date ? ` · ${esc(dayName(v.dent_date))}` : ''}</span>`);
   if (sold && tab !== 'sold') chips.push('<span class="chip sold">SOLD</span>');
   if (!sold && v.status === 'stock' && v.stock_status === 'due_in') chips.push('<span class="chip warn">Due in</span>');
@@ -1571,8 +1571,6 @@ function cardHTML(v) {
     const [first, last] = queueJobButtons(v, b);
     actions = first + actions + last;
   }
-  // 30+ days without a drive: the sales team marks it driven (a test drive counts too)
-  if (canTestdrive() && needsDrive(v)) actions = b('driven', '🚗 Driven', 'ghost testdrive-btn') + actions;
   // Anyone on staff can note a problem (wheels, missing part…)
   if (S.workLogReady && worksOnCars() && v.status !== 'delivered') actions = b('worklog', '🔧 Log', 'ghost log-btn') + actions;
   // (a mechanic doesn't add issues — the valet team maps them — but opens them to see / fix)
@@ -1913,7 +1911,7 @@ async function onListClick(e) {
     if (act === 'jobyes') return salesManager() && approveJob(v, job);
     if (act === 'jobno') return salesManager() && confirmTap(btn, `Tap again — no ${QUEUE_JOBS[job].noun}`) && updateVehicle(v.id, { [`${job}_suggested_at`]: null }).then(renderAll, err => toast(errorText(err), { error: true }));
   }
-  if (act === 'driven') return canTestdrive() && needsDrive(v) && confirmTap(btn, 'Tap again — driven') && markDriven(v);
+  if (act === 'drive') return canTestdrive() && needsDrive(v) && openDriveSheet(v);
   if (act === 'viewing') return canTestdrive() && openViewingForm(v);
   if (act === 'viewdone') return canTestdrive() && viewingsDone([v]);
   if (act === 'testdrive' || act === 'testback') return canTestdrive() && setTestdrive(v, act === 'testdrive');
@@ -3259,13 +3257,44 @@ function driveText(v) {
   return v.last_drive_at && new Date(v.last_drive_at) > new Date(v.created_at) ? `${d} days since its last drive` : `${d} days in stock, not driven yet`;
 }
 
-async function markDriven(v) {
-  try {
-    await updateVehicle(v.id, { last_drive_at: new Date().toISOString() });
-    renderAll();
-    loadWorkLog().then(renderAll);
-    toast('🚗 Driven — the 30-day clock starts again');
-  } catch (err) { toast(errorText(err), { error: true }); }
+// Tapping the pink "take it for a drive" line: one big "Driven today", and
+// (optional) how the fuel / battery is after the drive, saved together
+function openDriveSheet(v) {
+  const gauges = ['fuel', 'battery'].filter(kind => GAUGES[kind].on(v));
+  const picks = gauges.map(kind => `<div class="section-label">${GAUGES[kind].title} after the drive <span class="muted">(optional)</span></div>
+    <div class="pills">${GAUGES[kind].levels.map(([k, label]) => `<label class="pill"><input type="radio" name="${kind}" value="${k}"><span>${label}</span></label>`).join('')}</div>`).join('');
+  const sheet = openSheet(`<form class="form" id="driveForm" novalidate>
+    ${sheetHead('🚗 Taken for a drive?')}
+    <div class="hold-car">${plateHTML(v)}<span class="muted">${esc(carName(v))}</span></div>
+    <p class="muted" style="margin:0">${esc(driveText(v))}. Once it’s been out, mark it here — the reminder goes away and comes back after ${DRIVE_DAYS} more days parked.</p>
+    ${picks}
+    <p class="form-error" id="driveError" hidden></p>
+    <div class="sheet-actions">
+      <button type="button" class="btn ghost" data-close>Not yet</button>
+      <button type="submit" class="btn primary">${ICON.check} Driven today</button>
+    </div>
+  </form>`);
+  const form = $('#driveForm', sheet);
+  form.onsubmit = async e => {
+    e.preventDefault();
+    const btn = form.querySelector('[type=submit]');
+    const patch = { last_drive_at: new Date().toISOString() };
+    for (const kind of gauges) {
+      const lvl = form.querySelector(`[name=${kind}]:checked`)?.value;
+      if (lvl) patch[GAUGES[kind].col] = lvl;
+    }
+    btn.disabled = true;
+    try {
+      await updateVehicle(v.id, patch);
+      closeSheet();
+      renderAll();
+      loadWorkLog().then(renderAll);
+      toast(`🚗 ${carName(v)} driven — reminder off for ${DRIVE_DAYS} days`);
+    } catch (err) {
+      btn.disabled = false;
+      const el = $('#driveError', form); el.textContent = errorText(err); el.hidden = false;
+    }
+  };
 }
 
 // ---------------------------------------------------------------------
@@ -4712,7 +4741,7 @@ const HELP = [
     <p>Green = full, amber = half, orange = low, red = flat / empty, dashed “Check” = nobody has checked it yet. A faded one with “?” wasn’t checked for a week. Managers see the low ones on the <b>Overview</b> (“To charge / to fuel”).</p>
     <p>A manager says which cars are hybrid / electric in the car form (<b>More → Edit → Engine</b>).</p>` },
   { id: 'drives', title: '🚗 Cars that need a drive', tabs: ['stock'], body: `
-    <p>Sales team: a stock car that has been on site <b>30 days or more without a drive</b> shows a pink <b>🚗 … take it for a drive</b> line. Take it out, then tap <b>🚗 Driven</b> (tap twice) — the 30 days start again. Coming back from a <b>test drive</b> counts as a drive too.</p>
+    <p>Sales team: a stock car that has been on site <b>30 days or more without a drive</b> shows a pink <b>🚗 … take it for a drive</b> line. Take it out, then <b>tap that pink line</b> → <b>✓ Driven today</b> (you can note the fuel too) — the reminder goes and the 30 days start again. Coming back from a <b>test drive</b> counts as a drive too.</p>
     <p>The list is on the <b>Overview</b> (“Need a drive”), and new ones are sent to you at 8am.</p>` },
   { id: 'worklog', title: 'Work log (what was done)', tabs: ['stock', 'sold', 'in_prep', 'delivered'], body: `
     <p>Did something on a car that isn’t one of the job bubbles (e.g. <i>grille wrapped</i>, <i>diffuser sprayed</i>)? Tap <b>🔧 Log</b> on its card and write it. Your name and the date are added by themselves.</p>
