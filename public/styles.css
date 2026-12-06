@@ -582,7 +582,6 @@ table.compact th:last-child, table.compact td:last-child { text-align: left; }
 #printSheet.compact td, #printSheet.compact tr.group td { padding: 3px 6px; }
 #printSheet.compact .plate-cell { font-size: 14px; }
 #printSheet.compact .notes-cell { width: 45%; }
-}
 
 @media print {
   :root { --bg: #fff; --surface: #fff; --surface-2: #f4f4f4; --text: #000; --muted: #444; --border: #ccc;
@@ -960,3 +959,12 @@ body.fabs-away .fab-row, body.fabs-away .help-fab { transform: translateY(140%);
 .batt-opt.on { border-color: var(--text); box-shadow: 0 0 0 1px var(--text) inset; }
 .batt-opt:disabled { opacity: .5; }
 @media (prefers-reduced-motion: reduce) { .batt:active { transform: none; } }
+
+/* Smart repair buttons (v163, same pattern as Polish) and the "needs a drive" chip for the sales team */
+.btn.smart-btn { border-color: #0891b2; color: #0e7490; }
+.btn.smart-btn.on { background: #0891b2; border-color: #0891b2; color: #fff; }
+.chip.drive { background: #ffe4e6; border-color: #fb7185; color: #9f1239; font-weight: 700; }
+@media (prefers-color-scheme: dark) {
+  .btn.smart-btn:not(.on) { color: #67e8f9; }
+  .chip.drive { background: #3b0d17; color: #fda4af; }
+}

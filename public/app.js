@@ -6,7 +6,7 @@ import { SUPABASE_URL, SUPABASE_ANON_KEY, LOGIN_DOMAIN, VAPID_PUBLIC_KEY } from 
 // ---------------------------------------------------------------------
 // Shown in the help sheet, so anyone can check their phone has the latest app.
 // Keep in step with the ?v= in index.html.
-const APP_VERSION = '162';
+const APP_VERSION = '163';
 const BUCKET = 'vehicle-photos';
 const PURGE_DAYS = 30;
 
@@ -18,6 +18,8 @@ const SERVICES = [
   { key: 'full',       label: 'Full Valet' },
   // Asked for by a manager on the cars that get one (not part of "All"); Dmytro does it (040_*.sql)
   { key: 'bodykit',    label: 'Body kit', optional: true },
+  // Asked for by the sales managers like Polish (its own list); Andrej does it (054_*.sql)
+  { key: 'smart',      label: 'Smart Repair', optional: true },
 ];
 // No longer offered as job bubbles (the Bodyshop tab and the work log took
 // them over); kept only to name old records.
@@ -41,7 +43,7 @@ const COLOUR_HEX = Object.fromEntries(COLOURS.map(([n, h]) => [n.toLowerCase(), 
 
 // Tabs are views, not the database status (see tabOf): the DB status
 // 'in_prep' means "sold, not delivered yet".
-const TAB_TITLE = { viewing: 'Viewings', refresh: 'Refresh', stock: 'Stock', in_prep: 'In prep', polish: 'Polish', sold: 'Deliveries', bodyshop: 'Bodyshop', dent: 'Dent', issues: 'Issues', loan: 'Loan', trade: 'Trade', delivered: 'Delivered' };
+const TAB_TITLE = { viewing: 'Viewings', refresh: 'Refresh', stock: 'Stock', in_prep: 'In prep', polish: 'Polish', smart: 'Smart repair', sold: 'Deliveries', bodyshop: 'Bodyshop', dent: 'Dent', issues: 'Issues', loan: 'Loan', trade: 'Trade', delivered: 'Delivered' };
 
 const ICON = {
   back: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>',
@@ -750,10 +752,12 @@ function renderTabs() {
   $('.tabs [data-tab=issues]').hidden = noIssues;
   if (S.tab === 'issues' && noIssues) S.tab = 'sold';
   counts.issues = openIssueRows().length;
-  const noPolish = !seesPolishList();
-  $('.tabs [data-tab=polish]').hidden = noPolish;
-  if (S.tab === 'polish' && noPolish) S.tab = 'sold';
-  counts.polish = polishQueue().length;
+  for (const k of QUEUE_KEYS) {  // Polish / Smart repair lists: their team + the sales managers
+    const hide = !seesJobList(k) || ![...S.vehicles.values()].some(v => queueReady(k, v));
+    $(`.tabs [data-tab=${k}]`).hidden = hide;
+    if (S.tab === k && hide) S.tab = 'sold';
+    counts[k] = jobQueue(k).length;
+  }
   const noTrade = !canTrade() || !S.tradeReady;
   $('.tabs [data-tab=trade]').hidden = noTrade;
   if (S.tab === 'trade' && noTrade) S.tab = 'sold';
@@ -783,7 +787,7 @@ function renderTabs() {
   issuesBadge.title = `${openCount} open ${openCount === 1 ? 'issue' : 'issues'}`;
   $('#purgeBtn').hidden = S.tab !== 'delivered';
   const print = $('#printBtn');
-  print.hidden = !(isAdmin() || (S.tab === 'issues' && seesIssuesList())) || !['sold', 'dent', 'issues'].includes(S.tab);
+  print.hidden = !(isAdmin() || (S.tab === 'issues' && seesIssuesList())) || !['sold', 'dent', 'issues', ...QUEUE_KEYS].includes(S.tab);
   print.textContent = `🖨 Print ${TAB_TITLE[S.tab]?.toLowerCase()} list`;
   const fab = $('#fab');
   // Adding stock is admin-only (also enforced in the database); trade-ins: managers + sales
@@ -974,7 +978,7 @@ function issuesHTML(v) {
 function notNeededHTML(v) {
   if (isAdmin() || v.status === 'delivered') return '';
   // (a job only some cars get, like Body kit, isn't worth a line on every other car)
-  const skip = myServiceKeys().filter(k => SERVICE[k] && !SERVICE[k].optional && isExtra(v, k) && !(k === 'polish' && 'polish_suggested_at' in v))
+  const skip = myServiceKeys().filter(k => SERVICE[k] && !SERVICE[k].optional && isExtra(v, k) && !(QUEUE_KEYS.includes(k) && queueReady(k, v)))
     .map(k => SERVICE[k].label);
   return skip.length ? `<div class="other-jobs">Not needed on this car: ${esc(skip.join(', '))}</div>` : '';
 }
@@ -1330,73 +1334,108 @@ async function cycleReady(v, btn, next = v.ready_state === 'doing' ? 'done' : 'd
 
 // Photo, plate, make / model and colour at the top of a car's card
 // ---------------------------------------------------------------------
-// Battery (052_*.sql): hybrids and electrics get a battery next to the plate.
-// Anyone on staff taps it and picks Full / Half / Low / Flat; the DB stamps
-// who and when and writes it on the work log.
+// Gauges next to the plate: 🔋 battery on hybrids / electrics (052_*.sql) and
+// ⛽ fuel on every car that isn't fully electric (054_*.sql). Anyone on staff
+// taps one and picks a level; the DB stamps who and when and writes it on the
+// work log. Low / flat / empty ones are listed on the Overview.
 // ---------------------------------------------------------------------
 const POWERTRAINS = [['', 'Petrol / diesel'], ['hybrid', 'Hybrid'], ['phev', 'Plug-in hybrid'], ['ev', 'Electric']];
-const BATTERY = [
-  ['full', 'Full', 'Charged — ready to go'],
-  ['half', 'Half', 'About half'],
-  ['low', 'Low', 'Needs a charge / a drive soon'],
-  ['flat', 'Flat', 'Won’t start — needs a jump or a charge'],
-];
-const BATTERY_STALE_DAYS = 7;  // after this the last check is shown faded with a "?"
-const hasBattery = v => !!v.powertrain;
-const batteryReady = () => [...S.vehicles.values()].some(v => 'powertrain' in v);
 const powertrainName = k => POWERTRAINS.find(([key]) => key === k)?.[1] || '';
-const batteryName = k => BATTERY.find(([key]) => key === k)?.[1] || '';
+const GAUGE_STALE_DAYS = 7;  // after this the last check is shown faded with a "?"
+const GAUGES = {
+  battery: {
+    title: '🔋 Battery', col: 'battery_level', at: 'battery_at', by: 'battery_by',
+    // [level, label, hint, bars out of 3]
+    levels: [['full', 'Full', 'Charged — ready to go', 3], ['half', 'Half', 'About half', 2],
+      ['low', 'Low', 'Needs a charge / a drive soon', 1], ['flat', 'Flat', 'Won’t start — needs a jump or a charge', 0]],
+    bad: ['low', 'flat'],
+    on: v => !!v.powertrain,
+  },
+  fuel: {
+    title: '⛽ Fuel', col: 'fuel_level', at: 'fuel_at', by: 'fuel_by',
+    levels: [['full', 'Full', 'Full tank', 3], ['half', 'Half', 'About half a tank', 2],
+      ['low', 'Low', 'Needs fuel soon', 1], ['empty', 'Empty', 'Fuel light on — fill it before it goes out', 0]],
+    bad: ['low', 'empty'],
+    // every car except a fully electric one (once 054 has run)
+    on: v => 'fuel_level' in v && v.powertrain !== 'ev',
+  },
+};
+const gaugeLevel = (kind, level) => GAUGES[kind].levels.find(([k]) => k === level);
+const gaugeName = (kind, level) => gaugeLevel(kind, level)?.[1] || '';
+const hasBattery = v => GAUGES.battery.on(v);
+const batteryReady = () => [...S.vehicles.values()].some(v => 'powertrain' in v);
+// Low / flat / empty on a car still here (Overview "To charge / to fuel")
+const gaugeBad = (v, kind) => v.status !== 'delivered' && GAUGES[kind].on(v) && GAUGES[kind].bad.includes(v[GAUGES[kind].col]);
 
-function batteryIcon(level) {
-  const bars = { full: 3, half: 2, low: 1, flat: 0 }[level] ?? -1;
+function gaugeIcon(kind, level) {
+  const bars = gaugeLevel(kind, level)?.[3] ?? -1;
+  if (kind === 'fuel') {
+    // a fuel pump with the level as a column inside it
+    const fill = bars < 0 ? '' : `<rect x="5.5" y="${17 - bars * 3}" width="7" height="${bars * 3}" rx=".6" fill="currentColor" stroke="none"/>`;
+    return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><rect x="3.5" y="4" width="11" height="16" rx="2"/><path d="M14.5 9h2a2 2 0 0 1 2 2v5a1.5 1.5 0 0 0 3 0V8l-3-3"/>${fill}${level === 'empty' ? '<path d="M6.5 9.5l5 5M11.5 9.5l-5 5"/>' : ''}</svg>`;
+  }
   const cells = [0, 1, 2].map(i => `<rect x="${4.5 + i * 4.5}" y="9" width="3.5" height="6" rx=".8" fill="currentColor" stroke="none" opacity="${i < bars ? 1 : 0}"/>`).join('');
   return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="6.5" width="17.5" height="11" rx="2.5"/><path d="M22 10.5v3" stroke-linecap="round"/>${cells}${level === 'flat' ? '<path d="M8 9.5l5 5M13 9.5l-5 5" stroke-linecap="round"/>' : ''}</svg>`;
 }
 
-function batteryHTML(v) {
-  if (!hasBattery(v) || v.status === 'delivered') return '';
-  const lvl = v.battery_level;
-  const stale = lvl && daysSince(v.battery_at) >= BATTERY_STALE_DAYS;
-  const label = lvl ? batteryName(lvl) : 'Check';
-  const title = lvl ? `${powertrainName(v.powertrain)} · battery ${label.toLowerCase()} · ${nameOf(v.battery_by)}, ${fmtDate(v.battery_at)}` : `${powertrainName(v.powertrain)} · battery not checked yet`;
-  return `<button type="button" class="batt ${lvl || 'none'}${stale ? ' stale' : ''}" data-act="battery" title="${esc(title)}" aria-label="${esc(title)}">${batteryIcon(lvl)}<span>${esc(label)}${stale ? '?' : ''}</span></button>`;
+// CSS class per level: green / amber / orange / red (flat and empty look the same)
+const gaugeClass = level => (level === 'empty' ? 'flat' : level || 'none');
+
+function gaugeHTML(v, kind) {
+  const g = GAUGES[kind];
+  if (!g.on(v) || v.status === 'delivered') return '';
+  const lvl = v[g.col];
+  const stale = lvl && daysSince(v[g.at]) >= GAUGE_STALE_DAYS;
+  const label = lvl ? gaugeName(kind, lvl) : 'Check';
+  const what = kind === 'battery' ? `${powertrainName(v.powertrain)} · battery` : 'Fuel';
+  const title = lvl ? `${what} ${label.toLowerCase()} · ${nameOf(v[g.by])}, ${fmtDate(v[g.at])}` : `${what} not checked yet`;
+  return `<button type="button" class="batt ${gaugeClass(lvl)}${stale ? ' stale' : ''}" data-act="gauge" data-gauge="${kind}" title="${esc(title)}" aria-label="${esc(title)}">${gaugeIcon(kind, lvl)}<span>${esc(label)}${stale ? '?' : ''}</span></button>`;
 }
 
-function openBatterySheet(v) {
-  const car = [v.make, v.model].map(clean).filter(Boolean).join(' ');
-  const days = v.battery_at ? daysSince(v.battery_at) : 0;
-  const last = v.battery_level
-    ? `Last check: <strong>${esc(batteryName(v.battery_level))}</strong> · ${esc(nameOf(v.battery_by))} · ${esc(fmtDate(v.battery_at))}${days >= 1 ? ` (${days} day${days === 1 ? '' : 's'} ago)` : ''}`
+function openGaugeSheet(v, kind) {
+  const g = GAUGES[kind];
+  if (!g.on(v)) return;
+  const lvl = v[g.col];
+  const days = v[g.at] ? daysSince(v[g.at]) : 0;
+  const last = lvl
+    ? `Last check: <strong>${esc(gaugeName(kind, lvl))}</strong> · ${esc(nameOf(v[g.by]))} · ${esc(fmtDate(v[g.at]))}${days >= 1 ? ` (${plural(days, 'day')} ago)` : ''}`
     : 'Not checked yet.';
+  const sub = kind === 'battery' ? ` · ${powertrainName(v.powertrain)}` : '';
   const sheet = openSheet(`<div class="form">
-    ${sheetHead('🔋 Battery')}
-    <div class="hold-car">${plateHTML(v)}<span class="muted">${esc(car)} · ${esc(powertrainName(v.powertrain))}</span></div>
+    ${sheetHead(g.title)}
+    <div class="hold-car">${plateHTML(v)}<span class="muted">${esc(carName(v))}${esc(sub)}</span></div>
     <p class="muted">${last}</p>
-    <div class="batt-pick">${BATTERY.map(([k, label, hint]) => `<button type="button" class="batt-opt${v.battery_level === k ? ' on' : ''}" data-level="${k}">
-      <span class="batt ${k}">${batteryIcon(k)}</span><span><strong>${label}</strong><small>${hint}</small></span></button>`).join('')}</div>
-    <p class="form-error" id="battError" hidden></p>
+    <div class="batt-pick">${g.levels.map(([k, label, hint]) => `<button type="button" class="batt-opt${lvl === k ? ' on' : ''}" data-level="${k}">
+      <span class="batt ${gaugeClass(k)}">${gaugeIcon(kind, k)}</span><span><strong>${label}</strong><small>${hint}</small></span></button>`).join('')}</div>
+    <p class="form-error" id="gaugeError" hidden></p>
     <div class="sheet-actions"><button type="button" class="btn ghost" data-close>Close</button></div>
   </div>`);
   $('.batt-pick', sheet).addEventListener('click', async e => {
     const opt = e.target.closest('[data-level]');
     if (!opt) return;
     const level = opt.dataset.level;
-    if (level === v.battery_level && daysSince(v.battery_at) < 1) {  // nothing new to save
+    if (level === lvl && days < 1) {  // nothing new to save
       closeSheet();
-      return toast(`Already marked ${batteryName(level)} today by ${nameOf(v.battery_by)}`);
+      return toast(`Already marked ${gaugeName(kind, level)} today by ${nameOf(v[g.by])}`);
     }
     for (const b of $$('.batt-opt', sheet)) b.disabled = true;
     try {
-      await updateVehicle(v.id, { battery_level: level });
+      await updateVehicle(v.id, { [g.col]: level });
       closeSheet();
       renderAll();
       loadWorkLog().then(renderAll);
-      toast(`🔋 Battery: ${batteryName(level)} — saved`);
+      toast(`${g.title}: ${gaugeName(kind, level)} — saved`);
     } catch (err) {
       for (const b of $$('.batt-opt', sheet)) b.disabled = false;
-      const el = $('#battError', sheet); el.textContent = errorText(err); el.hidden = false;
+      const el = $('#gaugeError', sheet); el.textContent = errorText(err); el.hidden = false;
     }
   });
+}
+
+// The plates with the car's gauges beside them (card heads only)
+function platesWithGauges(v) {
+  const gauges = gaugeHTML(v, 'battery') + gaugeHTML(v, 'fuel');
+  return gauges ? `<div class="plate-row">${plateHTML(v)}${gauges}</div>` : plateHTML(v);
 }
 
 function vehicleHeadHTML(v, placeholderAttrs = '', aside = '') {
@@ -1404,7 +1443,7 @@ function vehicleHeadHTML(v, placeholderAttrs = '', aside = '') {
   return `<div class="card-head">
       ${url ? `<img class="thumb" src="${esc(url)}" alt="" data-act="photo" loading="lazy">` : `<span class="thumb placeholder"${placeholderAttrs}>${ICON.car}</span>`}
       <div class="card-title">
-        ${hasBattery(v) && v.status !== 'delivered' ? `<div class="plate-row">${plateHTML(v)}${batteryHTML(v)}</div>` : plateHTML(v)}
+        ${platesWithGauges(v)}
         <div class="vehicle-name">${esc([v.make, v.model].map(clean).filter(Boolean).join(' ') || 'Unknown vehicle')} ${colourHTML(v.color)}</div>
       </div>
       ${aside}
@@ -1443,7 +1482,8 @@ function cardHTML(v) {
     chips.push(`<span class="chip viewing${today ? ' soon' : ''}">👀 VIEWING · ${esc(viewingLabel(v))}${v.viewing_by ? ` · ${esc(nameOf(v.viewing_by))}` : ''}</span>`);
   }
   if (yardToDo(v)) chips.push(`<span class="chip viewing">🧽 ${v.yard_state === 'doing' ? `REFRESHING · ${esc(nameOf(v.yard_by))}` : 'REFRESH'}</span>`);
-  if (polishSuggested(v)) chips.push(`<span class="chip polish">✨ ${esc(nameOf(v.polish_suggested_by))} suggests polish${clean(v.polish_suggest_note) ? ` · ${esc(v.polish_suggest_note)}` : ''}</span>`);
+  // 30+ days in stock without a drive: only the sales team, who take it out (054_*.sql)
+  if (canTestdrive() && needsDrive(v)) chips.push(`<span class="chip drive">🚗 ${esc(driveText(v))} — take it for a drive</span>`);
   if (inDent(v)) chips.push(`<span class="chip hold">DENT${v.dent_date ? ` · ${esc(dayName(v.dent_date))}` : ''}</span>`);
   if (sold && tab !== 'sold') chips.push('<span class="chip sold">SOLD</span>');
   if (!sold && v.status === 'stock' && v.stock_status === 'due_in') chips.push('<span class="chip warn">Due in</span>');
@@ -1464,9 +1504,7 @@ function cardHTML(v) {
     chips.push(v.stock_status === 'due_in' ? '<span class="chip warn">Due in</span>' : '<span class="chip">On site</span>');
   }
   if (sold && v.ready_state === 'done') chips.push(`<span class="chip ok ready">✓ READY TO GO</span>`);
-  // Polished: everyone (and the sold-cars person especially) can see it at a glance
-  if (v.status !== 'delivered' && v.polish_state === 'done') chips.push(`<span class="chip polished">✨ POLISHED${v.polish_by ? ` · ${esc(nameOf(v.polish_by))}` : ''}</span>`);
-  else if (v.status !== 'delivered' && v.polish_state === 'doing') chips.push(`<span class="chip polishing">✨ POLISHING${v.polish_by ? ` · ${esc(nameOf(v.polish_by))}` : ''}</span>`);
+  chips.push(...queueJobChips(v));  // polish / smart repair: suggested, under way, done
   if (v.status !== 'delivered' && v.services.length && v.done_at && v.ready_state !== 'done') {
     if (sold) {
       const prep = v.ready_state === 'doing' ? 'prep in progress' : 'prep not started';
@@ -1481,7 +1519,7 @@ function cardHTML(v) {
     tab === 'loan' ? detailRow('Phone', phone, `<a href="tel:${esc(phone.replace(/[^\d+]/g, ''))}">${esc(phone)}</a>`) : '',
     tab === 'loan' ? detailRow('Out since', v.loan_since && fmtDate(v.loan_since)) : '',
     inDent(v) ? detailRow('Dent', v.dent_notes || 'On the dent list') : '',
-    v.services.includes('polish') && v.polish_state !== 'done' ? detailRow('Polish', v.polish_note) : '',
+    ...QUEUE_KEYS.map(k => v.services.includes(k) && v[`${k}_state`] !== 'done' ? detailRow(QUEUE_JOBS[k].title, v[`${k}_note`]) : ''),
     tab === 'bodyshop' ? detailRow('Work', v.body_notes) : '',
     tab === 'bodyshop' ? detailRow('Bodyshop', v.body_place) : '',
     tab === 'bodyshop' ? detailRow('Since', v.body_since && fmtDate(v.body_since)) : '',
@@ -1491,7 +1529,7 @@ function cardHTML(v) {
     sold ? detailRow('Mechanical', v.mechanical_notes) : '',
   ].join('');
 
-  const b = (act, label, cls = 'ghost') => `<button class="btn small ${cls}" data-act="${act}">${label}</button>`;
+  const b = (act, label, cls = 'ghost', job = '') => `<button class="btn small ${cls}" data-act="${act}"${job ? ` data-job="${job}"` : ''}>${label}</button>`;
   // Dent is for the people given "Can use Dent" on the Team screen (also enforced in the DB)
   const dent = canDent() ? b('dent', inDent(v) ? 'Dent ✓' : 'Dent', `ghost dent-btn${inDent(v) ? ' on' : ''}`) : '';
   const edit = isAdmin() && v.status !== 'delivered' ? b('edit', 'Edit') : '';  // editing car details is admin-only (also in the DB)
@@ -1528,12 +1566,13 @@ function cardHTML(v) {
       && (!sold || onTestdrive(v))) {  // (after 028_*.sql)
     actions = (onTestdrive(v) ? b('testback', `${ICON.check} Back from test drive`, 'testdrive-btn on') : b('testdrive', '🚗 Test drive', 'ghost testdrive-btn')) + actions;
   }
-  // Polish: sales ask for it; the polish team suggests it; sales answer a suggestion
-  if ('polish_suggested_at' in v && v.status !== 'delivered' && !['loan', 'bodyshop'].includes(tab) && !v.services.includes('polish')) {  // (after 044_*.sql)
-    if (salesManager() && polishSuggested(v)) actions = b('polishno', '✕ No polish') + b('polishyes', '✨ Approve polish', 'polish-btn on') + actions;
-    else if (salesManager()) actions += b('askpolish', '✨ Polish', 'ghost polish-btn');
-    else if (doesPolish() && !polishSuggested(v)) actions += b('suggestpolish', '✨ Suggest polish', 'ghost polish-btn');
+  // Polish / Smart repair: sales ask for it; its team suggests it; sales answer a suggestion
+  if (v.status !== 'delivered' && !['loan', 'bodyshop'].includes(tab)) {
+    const [first, last] = queueJobButtons(v, b);
+    actions = first + actions + last;
   }
+  // 30+ days without a drive: the sales team marks it driven (a test drive counts too)
+  if (canTestdrive() && needsDrive(v)) actions = b('driven', '🚗 Driven', 'ghost testdrive-btn') + actions;
   // Anyone on staff can note a problem (wheels, missing part…)
   if (S.workLogReady && worksOnCars() && v.status !== 'delivered') actions = b('worklog', '🔧 Log', 'ghost log-btn') + actions;
   // (a mechanic doesn't add issues — the valet team maps them — but opens them to see / fix)
@@ -1659,7 +1698,7 @@ function renderList() {
 function listHTML(tab) {
   if (tab === 'trade') return tradeHTML();
   if (tab === 'issues') return issuesListHTML();
-  if (tab === 'polish') return polishListHTML();
+  if (QUEUE_KEYS.includes(tab)) return jobListHTML(tab);
   const current = S.tab;
   try {
     S.tab = tab;
@@ -1673,7 +1712,7 @@ function listHTML(tab) {
 
     const shown = new Set(list.map(v => v.id));
     const elsewhere = $$('.tabs button:not([hidden])').map(b => b.dataset.tab)
-      .filter(t => t !== tab && !['dent', 'viewing', 'refresh', 'trade', 'issues', 'polish'].includes(t))  // lists only; their cars live in another tab
+      .filter(t => t !== tab && !['dent', 'viewing', 'refresh', 'trade', 'issues', ...QUEUE_KEYS].includes(t))  // lists only; their cars live in another tab
       .map(t => { S.tab = t; return [t, visibleVehicles().filter(v => !shown.has(v.id))]; })
       .filter(([, cars]) => cars.length);
     if (!here && !elsewhere.length) return '<p class="empty">No vehicles match your search.</p>';
@@ -1802,9 +1841,29 @@ function printDentList() {
   });
 }
 
+// Polish / Smart repair list: the queue in the same order as the tab
+function printJobList(k) {
+  const J = QUEUE_JOBS[k];
+  const cars = jobQueue(k);
+  if (!cars.length) return toast(`The ${J.title} list is empty.`);
+  printDoc({
+    title: `${J.title} list`, summary: plural(cars.length, 'car'),
+    how: 'In order — sold cars going out soonest first. Tick ☐ when it’s done — then finish the job in the app.',
+    columns: ['Plate', 'Car', J.what.replace('?', ''), 'Stock / sold', 'Done'],
+    rows: cars.map(v => ({ cells: [
+      { html: plateCell(v), cls: 'plate-cell' },
+      { html: carCell(v) },
+      { html: esc(v[`${k}_note`] || J.title) + (v[`${k}_state`] === 'doing' ? `<br><small>Started by ${esc(nameOf(v[`${k}_by`]))}</small>` : ''), cls: 'notes-cell' },
+      { html: isSold(v) ? `<strong>SOLD</strong><br>${esc(deliveryLabel(v) || 'No delivery date')}` : esc(whereLabel(v)) },
+      { html: '<span class="tick">☐</span>' },
+    ] })),
+  });
+}
+
 function printCurrentList() {
   if (S.tab === 'issues' && seesIssuesList()) return printIssuesList();
   if (!isAdmin()) return;
+  if (QUEUE_KEYS.includes(S.tab)) return printJobList(S.tab);
   ({ sold: printSoldList, dent: printDentList })[S.tab]?.();
 }
 
@@ -1836,7 +1895,7 @@ async function onListClick(e) {
   if (act === 'deliverydate') return isAdmin() && openDeliveryDateForm(v);
   if (act === 'sell') return salesManager() && openVehicleForm({ vehicle: v, convert: true });
   if (act === 'photo') return openPhoto(v);
-  if (act === 'battery') return openBatterySheet(v);  // anyone on staff (052_*.sql)
+  if (act === 'gauge') return openGaugeSheet(v, btn.dataset.gauge);  // battery / fuel: anyone on staff (052, 054)
   if (act === 'issues') return openIssueSheet(v);
   if (act === 'worklog') return openWorkSheet(v);
   if (act === 'loan') return isAdmin() && openHoldForm(v, act);  // loans are admin-only (also in the DB)
@@ -1846,10 +1905,15 @@ async function onListClick(e) {
   if (act === 'dentdone') return canFinishDent() && dentDone(v);
   if (act === 'dentphoto') return openPhotoPath(btn.dataset.path, [v.reg_ie, v.reg_imp].filter(Boolean).join(' / '));
 
-  if (act === 'askpolish') return salesManager() && openPolishSheet(v, 'ask');
-  if (act === 'suggestpolish') return doesPolish() && openPolishSheet(v, 'suggest');
-  if (act === 'polishyes') return salesManager() && approvePolish(v);
-  if (act === 'polishno') return salesManager() && confirmTap(btn, 'Tap again — no polish') && updateVehicle(v.id, { polish_suggested_at: null }).then(renderAll, err => toast(errorText(err), { error: true }));
+  // Polish / Smart repair (the job key is on the button, or on the list row)
+  const job = btn.dataset.job || btn.closest('[data-job]')?.dataset.job;
+  if (QUEUE_KEYS.includes(job)) {
+    if (act === 'jobask') return salesManager() && openJobSheet(v, job, 'ask');
+    if (act === 'jobsuggest') return doesJob(job) && openJobSheet(v, job, 'suggest');
+    if (act === 'jobyes') return salesManager() && approveJob(v, job);
+    if (act === 'jobno') return salesManager() && confirmTap(btn, `Tap again — no ${QUEUE_JOBS[job].noun}`) && updateVehicle(v.id, { [`${job}_suggested_at`]: null }).then(renderAll, err => toast(errorText(err), { error: true }));
+  }
+  if (act === 'driven') return canTestdrive() && needsDrive(v) && confirmTap(btn, 'Tap again — driven') && markDriven(v);
   if (act === 'viewing') return canTestdrive() && openViewingForm(v);
   if (act === 'viewdone') return canTestdrive() && viewingsDone([v]);
   if (act === 'testdrive' || act === 'testback') return canTestdrive() && setTestdrive(v, act === 'testdrive');
@@ -3057,78 +3121,150 @@ function printIssuesList() {
 }
 
 // ---------------------------------------------------------------------
-// Polish (Lucas): the sales team asks for a polish (✨ Polish, with what to
-// polish); the polish team can suggest one they spot in the yard, which sales
-// approve or turn down. The Polish tab is the queue, most urgent first.
+// Queue jobs — Polish (Lucas, 044_*.sql) and Smart Repair (Andrej, 054_*.sql):
+// the sales managers ask for one (with what to do); whoever has the job ticked
+// can suggest one they spot in the yard, which the sales managers approve or
+// turn down. Each has its own tab: the queue, most urgent first.
 // ---------------------------------------------------------------------
-const doesPolish = () => myServiceKeys().includes('polish');
-const seesPolishList = () => doesPolish() || salesManager() || canManageTeam();
-const polishSuggested = v => !!v.polish_suggested_at && v.status !== 'delivered' && !v.services.includes('polish');
-function polishQueue() {
+const QUEUE_JOBS = {
+  polish: {
+    icon: '✨', noun: 'polish', title: 'Polish', team: 'polish team', btn: 'polish-btn',
+    doing: 'POLISHING', done: 'POLISHED', listTitle: 'To polish',
+    what: 'What to polish?', placeholder: 'e.g. bonnet swirls, rear bumper scratches',
+    empty: 'Nothing to polish right now. 👍',
+  },
+  smart: {
+    icon: '🛠', noun: 'smart repair', title: 'Smart repair', team: 'smart repair team', btn: 'smart-btn',
+    doing: 'SMART REPAIR', done: 'SMART REPAIR DONE', listTitle: 'To repair',
+    what: 'What to repair?', placeholder: 'e.g. scuff on rear bumper, kerbed front-left alloy',
+    empty: 'Nothing to repair right now. 👍',
+  },
+};
+const QUEUE_KEYS = Object.keys(QUEUE_JOBS);
+const queueReady = (k, v) => `${k}_suggested_at` in v;  // (after its migration ran)
+const doesJob = k => myServiceKeys().includes(k);
+const seesJobList = k => doesJob(k) || salesManager() || canManageTeam();
+const jobSuggested = (v, k) => !!v[`${k}_suggested_at`] && v.status !== 'delivered' && !v.services.includes(k);
+function jobQueue(k) {
   const due = v => (isSold(v) ? v.delivery_date ?? '9998-12-31' : '9999-12-31');
   return [...S.vehicles.values()]
-    .filter(v => v.status !== 'delivered' && v.services.includes('polish') && v.polish_state !== 'done')
-    .sort((a, b) => (b.polish_state === 'doing') - (a.polish_state === 'doing') || due(a).localeCompare(due(b))
+    .filter(v => v.status !== 'delivered' && v.services.includes(k) && v[`${k}_state`] !== 'done')
+    .sort((a, b) => (b[`${k}_state`] === 'doing') - (a[`${k}_state`] === 'doing') || due(a).localeCompare(due(b))
       || (b.urgent - a.urgent) || new Date(a.created_at) - new Date(b.created_at));
 }
 
-function polishListHTML() {
+function jobListHTML(k) {
+  const J = QUEUE_JOBS[k];
   const q = norm(S.search);
-  const match = v => !q || [v.reg_ie, v.reg_imp, v.make, v.model, v.polish_note].some(f => norm(f).includes(q));
-  const queue = polishQueue().filter(match);
-  const suggested = [...S.vehicles.values()].filter(v => polishSuggested(v) && match(v));
-  const row = (v, n) => `<div class="dent-row polish-line${isSold(v) && v.delivery_date && dayDiff(v.delivery_date) <= 1 ? ' urgent' : ''}" data-id="${v.id}">
+  const match = v => !q || [v.reg_ie, v.reg_imp, v.make, v.model, v[`${k}_note`]].some(f => norm(f).includes(q));
+  const queue = jobQueue(k).filter(match);
+  const suggested = [...S.vehicles.values()].filter(v => jobSuggested(v, k) && match(v));
+  const row = (v, n) => `<div class="dent-row polish-line${isSold(v) && v.delivery_date && dayDiff(v.delivery_date) <= 1 ? ' urgent' : ''}" data-id="${v.id}" data-job="${k}">
       <div class="dent-car">${n ? `<span class="queue-no">#${n}</span>` : ''}${plateHTML(v)}
         <span class="vehicle-name">${esc(carName(v))} ${colourHTML(v.color)}</span>
         <span class="dent-where">${esc(whereLabel(v))}</span>
       </div>
-      <div class="dent-fix">${n ? esc(v.polish_note || 'Polish') : `<strong>${esc(nameOf(v.polish_suggested_by))} suggests:</strong> ${esc(v.polish_suggest_note || 'polish')}`}</div>
-      <div class="dent-actions">${n ? (doesPolish() || isAdmin() ? serviceHTML(v, 'polish') : '')
-        : salesManager() ? `<button class="btn small ghost" data-act="polishno">✕ No</button><button class="btn small polish-btn on" data-act="polishyes">✨ Approve</button>` : '<span class="muted">Waiting for sales</span>'}</div>
+      <div class="dent-fix">${n ? esc(v[`${k}_note`] || J.title) : `<strong>${esc(nameOf(v[`${k}_suggested_by`]))} suggests:</strong> ${esc(v[`${k}_suggest_note`] || J.noun)}`}</div>
+      <div class="dent-actions">${n ? (doesJob(k) || isAdmin() ? serviceHTML(v, k) : '')
+        : salesManager() ? `<button class="btn small ghost" data-act="jobno">✕ No</button><button class="btn small ${J.btn} on" data-act="jobyes">${J.icon} Approve</button>` : '<span class="muted">Waiting for sales</span>'}</div>
     </div>`;
   const parts = [];
   const answer = salesManager() && suggested.length;  // the sales managers decide them: show those first
-  if (answer) parts.push(`<section class="deliv-group dent-group"><h3>✨ Suggested — your answer needed <span class="count">${suggested.length}</span></h3>${suggested.map(v => row(v, 0)).join('')}</section>`);
-  if (queue.length) parts.push(`<section class="deliv-group dent-group"><h3>✨ To polish <span class="count">${queue.length}</span></h3>${queue.map((v, i) => row(v, i + 1)).join('')}</section>`);
+  if (answer) parts.push(`<section class="deliv-group dent-group"><h3>${J.icon} Suggested — your answer needed <span class="count">${suggested.length}</span></h3>${suggested.map(v => row(v, 0)).join('')}</section>`);
+  if (queue.length) parts.push(`<section class="deliv-group dent-group"><h3>${J.icon} ${J.listTitle} <span class="count">${queue.length}</span></h3>${queue.map((v, i) => row(v, i + 1)).join('')}</section>`);
   if (suggested.length && !answer) parts.push(`<section class="deliv-group dent-group"><h3>Suggested — waiting for sales <span class="count">${suggested.length}</span></h3>${suggested.map(v => row(v, 0)).join('')}</section>`);
-  return parts.join('') || `<p class="empty">${q ? 'No cars match your search.' : 'Nothing to polish right now. 👍'}</p>`;
+  return parts.join('') || `<p class="empty">${q ? 'No cars match your search.' : J.empty}</p>`;
 }
 
-// ask: a manager asks for a polish (adds it to the car); suggest: the polish team suggests one
-function openPolishSheet(v, mode) {
+// Card buttons: sales ask for the job; its team suggests it; sales answer a suggestion
+function queueJobButtons(v, b) {
+  let first = '', last = '';
+  for (const k of QUEUE_KEYS) {
+    if (!queueReady(k, v) || v.services.includes(k)) continue;
+    const J = QUEUE_JOBS[k];
+    if (salesManager() && jobSuggested(v, k)) first += b('jobno', `✕ No ${J.noun}`, 'ghost', k) + b('jobyes', `${J.icon} Approve ${J.noun}`, `${J.btn} on`, k);
+    else if (salesManager()) last += b('jobask', `${J.icon} ${J.title}`, `ghost ${J.btn}`, k);
+    else if (doesJob(k) && !jobSuggested(v, k)) last += b('jobsuggest', `${J.icon} Suggest ${J.noun}`, `ghost ${J.btn}`, k);
+  }
+  return [first, last];
+}
+
+// Card chips: a suggestion waiting for sales; the job under way / done
+function queueJobChips(v) {
+  const out = [];
+  for (const k of QUEUE_KEYS) {
+    const J = QUEUE_JOBS[k];
+    if (jobSuggested(v, k)) out.push(`<span class="chip polish">${J.icon} ${esc(nameOf(v[`${k}_suggested_by`]))} suggests ${J.noun}${clean(v[`${k}_suggest_note`]) ? ` · ${esc(v[`${k}_suggest_note`])}` : ''}</span>`);
+    if (v.status === 'delivered') continue;
+    // Done / under way: everyone (and the sold-cars person especially) can see it at a glance
+    const by = v[`${k}_by`] ? ` · ${esc(nameOf(v[`${k}_by`]))}` : '';
+    if (v[`${k}_state`] === 'done') out.push(`<span class="chip polished">${J.icon} ${J.done}${by}</span>`);
+    else if (v[`${k}_state`] === 'doing') out.push(`<span class="chip polishing">${J.icon} ${J.doing}${by}</span>`);
+  }
+  return out;
+}
+
+// ask: a manager asks for the job (adds it to the car); suggest: its team suggests one
+function openJobSheet(v, k, mode) {
+  const J = QUEUE_JOBS[k];
   const ask = mode === 'ask';
-  const sheet = openSheet(`<form class="form" id="polishForm" novalidate>
-    ${sheetHead(ask ? 'Ask for a polish' : 'Suggest a polish')}
+  const sheet = openSheet(`<form class="form" id="jobForm" novalidate>
+    ${sheetHead(ask ? `Ask for ${J.noun}` : `Suggest ${J.noun}`)}
     <div class="hold-car">${plateHTML(v)}<span class="muted">${esc(carName(v))}</span></div>
-    <label>What to polish?<input name="what" autocomplete="off" value="${esc(ask ? v.polish_suggest_note : '')}" placeholder="e.g. bonnet swirls, rear bumper scratches"></label>
-    <p class="hint" style="margin:0">${ask ? 'The car goes on the polish list and the polish team is told.' : 'The sales team is told and approves it (or not).'}</p>
-    <p class="form-error" id="polishError" hidden></p>
+    <label>${J.what}<input name="what" autocomplete="off" value="${esc(ask ? v[`${k}_suggest_note`] : '')}" placeholder="${esc(J.placeholder)}"></label>
+    <p class="hint" style="margin:0">${ask ? `The car goes on the ${esc(J.title)} list and the ${J.team} is told.` : 'The sales team is told and approves it (or not).'}</p>
+    <p class="form-error" id="jobError" hidden></p>
     <div class="sheet-actions">
       <button type="button" class="btn ghost" data-close>Cancel</button>
-      <button type="submit" class="btn primary">${ask ? '✨ Ask for polish' : '✨ Suggest'}</button>
+      <button type="submit" class="btn primary">${J.icon} ${ask ? `Ask for ${J.noun}` : 'Suggest'}</button>
     </div>
   </form>`);
-  const form = $('#polishForm', sheet);
+  const form = $('#jobForm', sheet);
   form.onsubmit = async e => {
     e.preventDefault();
     const what = clean(form.elements.what.value);
-    const patch = ask ? { services: withService(v, 'polish'), polish_note: what }
-      : { polish_suggested_at: new Date().toISOString(), polish_suggest_note: what };
+    const patch = ask ? { services: withService(v, k), [`${k}_note`]: what }
+      : { [`${k}_suggested_at`]: new Date().toISOString(), [`${k}_suggest_note`]: what };
     try {
       await updateVehicle(v.id, patch);
       closeSheet();
       renderAll();
-      toast(ask ? 'Polish asked for — the polish team has been told' : 'Suggestion sent to the sales team');
-    } catch (err) { const el = $('#polishError', form); el.textContent = errorText(err); el.hidden = false; }
+      toast(ask ? `${J.title} asked for — the ${J.team} has been told` : 'Suggestion sent to the sales team');
+    } catch (err) { const el = $('#jobError', form); el.textContent = errorText(err); el.hidden = false; }
   };
 }
 
 const withService = (v, key) => SERVICES.map(s => s.key).filter(k => v.services.includes(k) || k === key);
-async function approvePolish(v) {
+async function approveJob(v, k) {
   try {
-    await updateVehicle(v.id, { services: withService(v, 'polish'), polish_note: clean(v.polish_suggest_note) });
+    await updateVehicle(v.id, { services: withService(v, k), [`${k}_note`]: clean(v[`${k}_suggest_note`]) });
     renderAll();
-    toast('Polish approved — on the polish list');
+    toast(`${QUEUE_JOBS[k].title} approved — on the ${QUEUE_JOBS[k].title} list`);
+  } catch (err) { toast(errorText(err), { error: true }); }
+}
+
+// ---------------------------------------------------------------------
+// Drives (054_*.sql): a stock car on site 30+ days without a drive (since it
+// arrived, or since its last drive) is flagged for the sales team; "🚗 Driven"
+// or coming back from a test drive resets the clock.
+// ---------------------------------------------------------------------
+const DRIVE_DAYS = 30;
+const lastDriveOrArrival = v => (v.last_drive_at && new Date(v.last_drive_at) > new Date(v.created_at) ? v.last_drive_at : v.created_at);
+const idleDays = v => daysSince(lastDriveOrArrival(v));
+const needsDrive = v => 'last_drive_at' in v && v.status === 'stock' && !v.hold && v.stock_status !== 'due_in'
+  && !onTestdrive(v) && idleDays(v) >= DRIVE_DAYS;
+const driveList = () => [...S.vehicles.values()].filter(needsDrive).sort((a, b) => idleDays(b) - idleDays(a));
+function driveText(v) {
+  const d = idleDays(v);
+  return v.last_drive_at && new Date(v.last_drive_at) > new Date(v.created_at) ? `${d} days since its last drive` : `${d} days in stock, not driven yet`;
+}
+
+async function markDriven(v) {
+  try {
+    await updateVehicle(v.id, { last_drive_at: new Date().toISOString() });
+    renderAll();
+    loadWorkLog().then(renderAll);
+    toast('🚗 Driven — the 30-day clock starts again');
   } catch (err) { toast(errorText(err), { error: true }); }
 }
 
@@ -3745,7 +3881,8 @@ function renderOverview() {
     tile(where('loan').length, 'On loan', 'loan', { sub: lateOut('loan') ? `${lateOut('loan')} overdue` : '' }),
     tile(live.filter(inDent).length, 'On the dent list', 'dent'),
     tile(issues, 'Open issues', seesIssuesList() && S.issuesReady ? 'issues' : '', { cls: issues ? 'warn' : '' }),
-    tile(polishQueue().length, 'To polish', seesPolishList() ? 'polish' : ''),
+    tile(jobQueue('polish').length, 'To polish', seesJobList('polish') ? 'polish' : ''),
+    ...([...S.vehicles.values()].some(v => queueReady('smart', v)) ? [tile(jobQueue('smart').length, 'Smart repair to do', seesJobList('smart') ? 'smart' : '')] : []),
     ...(canTrade() && S.tradeReady ? [tile(S.trades.filter(t => t.status === 'in' || t.status === 'sold').length, 'Trade cars on site', 'trade',
       { sub: S.trades.some(t => t.status !== 'in' && !t.paid_at) ? `${S.trades.filter(t => t.status !== 'in' && t.status !== 'retail' && !t.paid_at).length} not paid` : '' })] : []),
   ].join('');
@@ -3775,8 +3912,6 @@ function renderOverview() {
   }
   for (const v of where('loan')) if (v.loan_due && dayDiff(v.loan_due) < 0) att.push([2, v, 'loan', `Loan overdue — was due ${dayName(v.loan_due)}`]);
   for (const v of where('bodyshop')) if (v.body_due && dayDiff(v.body_due) < 0) att.push([2, v, 'bodyshop', `Bodyshop overdue — was due ${dayName(v.body_due)}`]);
-  for (const v of live) if (hasBattery(v) && ['low', 'flat'].includes(v.battery_level))
-    att.push([v.battery_level === 'flat' ? 1 : 2, v, tabOf(v), `Battery ${v.battery_level} — ${v.battery_level === 'flat' ? 'needs a jump / charge' : 'charge it or take it for a drive'}`]);
   for (const v of stock) if (daysSince(v.created_at) >= 60) att.push([3, v, tabOf(v), `In stock ${daysSince(v.created_at)} days`]);
   if (canTrade()) {
     // Trade cars: shown with their own plate; tapping opens the Trade tab
@@ -3792,6 +3927,22 @@ function renderOverview() {
       <span class="ov-dot"></span><span><strong>${esc(text)}</strong><small>${esc(carName(v))} · ${esc(plateText(v))}</small></span><span class="person-chevron">›</span>
     </button>`).join('')}${att.length > shown.length ? `<p class="muted">…and ${att.length - shown.length} more</p>` : ''}</div>`
     : '<p class="muted">Nothing overdue or at risk right now. 👍</p>';
+
+  // Stock cars that need a drive (30+ days), and cars to charge / to fuel
+  const carLine = (v, text, side = '') => `<button type="button" class="ov-line" data-ov-tab="${tabOf(v)}" data-ov-car="${v.id}">
+      <span><strong>${esc(text)}</strong><small>${esc(carName(v))} · ${esc(plateText(v))}</small></span>${side}<span class="person-chevron">›</span></button>`;
+  const drives = driveList();
+  const drivePanel = [...S.vehicles.values()].some(v => 'last_drive_at' in v) ? `<div class="panel"><h2>🚗 Need a drive <span class="badge${drives.length ? '' : ' grey'}">${drives.length}</span></h2>
+    ${drives.length ? `<div class="ov-list">${drives.slice(0, 12).map(v => carLine(v, driveText(v), `<span class="age-days">${idleDays(v)} d</span>`)).join('')}</div>${drives.length > 12 ? `<p class="muted">…and ${drives.length - 12} more</p>` : ''}`
+      : `<p class="muted">Every stock car has been driven in the last ${DRIVE_DAYS} days. 👍</p>`}</div>` : '';
+  const lowLevel = { flat: 0, empty: 0, low: 1 };
+  const energy = [];
+  for (const v of live) for (const kind of ['battery', 'fuel']) if (gaugeBad(v, kind)) energy.push([v, kind]);
+  energy.sort((a, b) => lowLevel[a[0][GAUGES[a[1]].col]] - lowLevel[b[0][GAUGES[b[1]].col]] || isSold(b[0]) - isSold(a[0]));
+  const energyText = (v, kind) => `${kind === 'battery' ? '🔋 Battery' : '⛽ Fuel'} ${gaugeName(kind, v[GAUGES[kind].col]).toLowerCase()}${isSold(v) ? ' — sold car' : ''}`;
+  const energyPanel = [...S.vehicles.values()].some(v => 'powertrain' in v) ? `<div class="panel"><h2>🔋 To charge / ⛽ to fuel <span class="badge${energy.length ? '' : ' grey'}">${energy.length}</span></h2>
+    ${energy.length ? `<div class="ov-list">${energy.map(([v, kind]) => carLine(v, energyText(v, kind))).join('')}</div>`
+      : '<p class="muted">No car marked low, flat or empty. 👍</p>'}</div>` : '';
 
   // Cars sold this month per salesperson (tap a bar for the cars)
   const bySeller = sellersOf(facts.sold);
@@ -3824,6 +3975,7 @@ function renderOverview() {
     </div>
     <div class="panel"><h2>Right now</h2><div class="ov-tiles">${now}</div></div>
     <div class="panel"><h2>Needs attention <span class="badge${att.length ? '' : ' grey'}">${att.length}</span></h2>${attention}</div>
+    ${drivePanel || energyPanel ? `<div class="ov-two">${drivePanel}${energyPanel}</div>` : ''}
     <div class="panel">${monthHead}<div class="ov-tiles">${month}</div></div>
     <div class="panel"><h2>Sold ${esc(monthLabel())} by salesperson</h2>${sellers}</div>
     ${trendHTML()}
@@ -4555,13 +4707,19 @@ const HELP = [
     <p>The <b>Issues</b> tab lists every open problem by type — sold cars going out soonest first — with <b>✓ Fixed</b> on each line and a print button.</p>
     <p>It shows on the card in orange for everyone until someone taps it and marks it <b>Fixed</b> — then it goes on the car’s work log.</p>
     <p><b>Mats:</b> if a set on the shelf may fit the car, the app says so — tap <b>Use for this car</b> instead of ordering. The issue then says where they are.</p>` },
-  { id: 'battery', title: '🔋 Battery (hybrid / electric)', tabs: ['stock', 'sold', 'in_prep'], body: `
-    <p>Hybrid and electric cars have a <b>battery</b> next to the plate. Started one, moved it or charged it? <b>Tap the battery</b> and pick <b>Full</b>, <b>Half</b>, <b>Low</b> or <b>Flat</b> (won’t start). Anyone can do it — your name and the time are saved, and it goes on the car’s work log.</p>
-    <p>Green = full, amber = half, orange = low, red = flat, dashed “Check” = nobody has checked it yet. A faded one with “?” wasn’t checked for a week.</p>
+  { id: 'battery', title: '🔋 Battery and ⛽ fuel', tabs: ['stock', 'sold', 'in_prep'], body: `
+    <p>Next to the plate: a <b>⛽ fuel</b> gauge on every car (not on fully electric ones) and a <b>🔋 battery</b> on hybrid and electric cars. Moved a car, filled it or charged it? <b>Tap the gauge</b> and pick the level. Anyone can do it — your name and the time are saved, and it goes on the car’s work log.</p>
+    <p>Green = full, amber = half, orange = low, red = flat / empty, dashed “Check” = nobody has checked it yet. A faded one with “?” wasn’t checked for a week. Managers see the low ones on the <b>Overview</b> (“To charge / to fuel”).</p>
     <p>A manager says which cars are hybrid / electric in the car form (<b>More → Edit → Engine</b>).</p>` },
+  { id: 'drives', title: '🚗 Cars that need a drive', tabs: ['stock'], body: `
+    <p>Sales team: a stock car that has been on site <b>30 days or more without a drive</b> shows a pink <b>🚗 … take it for a drive</b> line. Take it out, then tap <b>🚗 Driven</b> (tap twice) — the 30 days start again. Coming back from a <b>test drive</b> counts as a drive too.</p>
+    <p>The list is on the <b>Overview</b> (“Need a drive”), and new ones are sent to you at 8am.</p>` },
   { id: 'worklog', title: 'Work log (what was done)', tabs: ['stock', 'sold', 'in_prep', 'delivered'], body: `
     <p>Did something on a car that isn’t one of the job bubbles (e.g. <i>grille wrapped</i>, <i>diffuser sprayed</i>)? Tap <b>🔧 Log</b> on its card and write it. Your name and the date are added by themselves.</p>
     <p>The card shows the latest entry; tap it to see everything done on that car. Fixed issues are logged automatically.</p>` },
+  { id: 'smart', title: 'Smart repair', tabs: ['smart', 'stock'], body: `
+    <p>Works like Polish. The sales team taps <b>🛠 Smart repair</b> on a car and writes what to repair — it goes on the <b>Smart repair</b> list and the smart repair team is told.</p>
+    <p>Smart repair team: the list is in order — sold cars going out soonest first. Tap <b>▶</b> to start and again when it’s done. See a car that needs it? Tap <b>🛠 Suggest smart repair</b> — the sales team approves it or not.</p>` },
   { id: 'polish', title: 'Polish', tabs: ['polish', 'stock'], body: `
     <p>The sales team taps <b>✨ Polish</b> on a car and writes what to polish — it goes on the <b>Polish</b> list and the polish team is told.</p>
     <p>Polish team: the list is in order — sold cars going out soonest first. Tap <b>▶</b> to start and again when it’s done. See a car that needs it? Tap <b>✨ Suggest polish</b> — the sales team approves it or not.</p>` },

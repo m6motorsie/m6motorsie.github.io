@@ -11,12 +11,15 @@
 //   issue_added { vehicle_id, issue_id } an issue was noted on a car  → "issue alerts" people except who noted it
 //   polish_requested { vehicle_id } Polish was asked for on a car     → the polish team (Polish job ticked)
 //   polish_suggested { vehicle_id } the polish team suggests a polish → the sales team
+//   smart_requested / smart_suggested { vehicle_id } the same for Smart Repair (054_*.sql)
 //   trade_wash_asked { trade_id } sales asked for a trade car to be washed → refresh people except who asked
 //   trade_wash_done  { trade_id } the trade car is washed                 → whoever asked (045_*.sql)
 //   supply_added { supply_id }   someone asked for supplies → "supplies alerts" people + sales team, except who asked
 //   viewings_soon {}             every 10 min (pg_cron, 050_*.sql): a viewing starts within the hour
 //                                → refresh people + who booked it, once per viewing
 //   (morning also lists today's viewings for the refresh people + who booked them — 050_*.sql)
+//   (morning also tells the sales team about stock cars that just reached 30 days
+//    without a drive, and on Mondays how many need one — 054_*.sql)
 //   (morning also sends the open issues to the "issue alerts" people — 044_*.sql —
 //    and what's still to buy to the "supplies alerts" people — 048_*.sql)
 //
@@ -281,33 +284,72 @@ async function issueAdded(vehicle_id: string, issue_id?: number) {
   }, { onlyUsers: (people ?? []).map((p) => p.id as string), exceptUser: i.created_by ?? undefined }));
 }
 
-async function polishRequested(vehicle_id: string) {
+// Polish (044) and Smart Repair (054) work the same way
+const QUEUE_JOBS: Record<string, { icon: string; title: string; noun: string; tab: string }> = {
+  polish: { icon: "✨", title: "Polish", noun: "a polish", tab: "polish" },
+  smart: { icon: "🛠", title: "Smart repair", noun: "a smart repair", tab: "smart" },
+};
+
+async function jobRequested(vehicle_id: string, k: string) {
+  const J = QUEUE_JOBS[k];
   const { data: v } = await db.from("vehicles").select("*").eq("id", vehicle_id).maybeSingle();
-  if (!v || v.status === "delivered" || !(v.services ?? []).includes("polish") || v.polish_state === "done"
+  if (!v || v.status === "delivered" || !(v.services ?? []).includes(k) || v[`${k}_state`] === "done"
       || !recent(v.updated_at ?? v.created_at)) return json({ skipped: "no such change" });
-  if (!(await claim(`polish_requested:${vehicle_id}:${v.updated_at ?? v.created_at}`))) return json({ skipped: "already sent" });
-  const { data: people } = await db.from("profiles").select("id").contains("services", ["polish"]);
+  if (!(await claim(`${k}_requested:${vehicle_id}:${v.updated_at ?? v.created_at}`))) return json({ skipped: "already sent" });
+  const { data: people } = await db.from("profiles").select("id").contains("services", [k]);
   return json(await send({
-    title: `✨ Polish: ${carOf(v)}`,
-    body: [plateOf(v), v.polish_note, v.status === "in_prep" && v.delivery_date ? `sold · delivery ${v.delivery_date}` : ""]
+    title: `${J.icon} ${J.title}: ${carOf(v)}`,
+    body: [plateOf(v), v[`${k}_note`], v.status === "in_prep" && v.delivery_date ? `sold · delivery ${v.delivery_date}` : ""]
       .filter(Boolean).join(" · "),
-    url: "./?tab=polish",
-    tag: `polish-${v.id}`,
+    url: `./?tab=${J.tab}`,
+    tag: `${k}-${v.id}`,
   }, { onlyUsers: (people ?? []).map((p) => p.id as string) }));
 }
 
-async function polishSuggested(vehicle_id: string) {
+async function jobSuggested(vehicle_id: string, k: string) {
+  const J = QUEUE_JOBS[k];
   const { data: v } = await db.from("vehicles").select("*").eq("id", vehicle_id).maybeSingle();
-  if (!v || !v.polish_suggested_at || !recent(v.polish_suggested_at)) return json({ skipped: "no suggestion" });
-  if (!(await claim(`polish_suggested:${vehicle_id}:${v.polish_suggested_at}`))) return json({ skipped: "already sent" });
+  if (!v || !v[`${k}_suggested_at`] || !recent(v[`${k}_suggested_at`])) return json({ skipped: "no suggestion" });
+  if (!(await claim(`${k}_suggested:${vehicle_id}:${v[`${k}_suggested_at`]}`))) return json({ skipped: "already sent" });
   const { data: people } = await db.from("profiles").select("id").eq("can_testdrive", true);
-  const who = await nameOf(v.polish_suggested_by);
+  const who = await nameOf(v[`${k}_suggested_by`]);
   return json(await send({
-    title: `✨ ${who} suggests a polish: ${carOf(v)}`,
-    body: [plateOf(v), v.polish_suggest_note, "approve it on the car"].filter(Boolean).join(" · "),
+    title: `${J.icon} ${who} suggests ${J.noun}: ${carOf(v)}`,
+    body: [plateOf(v), v[`${k}_suggest_note`], "approve it on the car"].filter(Boolean).join(" · "),
     url: `./?car=${v.id}`,  // opens that car's card (app v156+)
-    tag: `polish-suggest-${v.id}`,
-  }, { onlyUsers: (people ?? []).map((p) => p.id as string), exceptUser: v.polish_suggested_by ?? undefined }));
+    tag: `${k}-suggest-${v.id}`,
+  }, { onlyUsers: (people ?? []).map((p) => p.id as string), exceptUser: v[`${k}_suggested_by`] ?? undefined }));
+}
+
+// 8am: stock cars on site 30+ days without a drive → the sales team. A car is
+// announced once when it reaches 30 days (again 30 days after each drive);
+// on Mondays they also get how many are waiting in all.
+const DRIVE_DAYS = 30;
+async function morningDrives(date: string) {
+  const { data: people } = await db.from("profiles").select("id").eq("can_testdrive", true);
+  if (!people?.length) return null;
+  const { data: cars, error } = await db.from("vehicles")
+    .select("id, make, model, reg_ie, reg_imp, created_at, last_drive_at, hold, stock_status, testdrive_since")
+    .eq("status", "stock");
+  if (error) return null;  // (before 054 runs)
+  const since = (v: Vehicle) => (v.last_drive_at && v.last_drive_at > v.created_at ? v.last_drive_at : v.created_at);
+  const days = (v: Vehicle) => Math.floor((Date.now() - new Date(since(v)).getTime()) / 864e5);
+  const due = (cars ?? []).filter((v) => !v.hold && v.stock_status !== "due_in" && !v.testdrive_since && days(v) >= DRIVE_DAYS)
+    .sort((a, b) => days(b) - days(a));
+  if (!due.length) return null;
+  const fresh: Vehicle[] = [];
+  for (const v of due) if (await claim(`drive_due:${v.id}:${since(v)}`)) fresh.push(v);
+  const monday = new Date(`${date}T12:00:00Z`).getUTCDay() === 1;
+  if (!fresh.length && !monday) return null;
+  const list = (fresh.length ? fresh : due).map((v) => `${carOf(v)} ${plateOf(v)} · ${days(v)} days`);
+  return send({
+    title: fresh.length
+      ? `🚗 ${fresh.length} stock car${fresh.length === 1 ? "" : "s"} need${fresh.length === 1 ? "s" : ""} a drive`
+      : `🚗 ${due.length} stock car${due.length === 1 ? "" : "s"} waiting for a drive`,
+    body: list.slice(0, 5).join("\n") + (list.length > 5 ? `\n+${list.length - 5} more` : ""),
+    url: "./?tab=stock",
+    tag: `drives-${date}`,
+  }, { onlyUsers: people.map((p) => p.id as string) });
 }
 
 // 8am: open issues for the "issue alerts" people (Bart)
@@ -368,6 +410,7 @@ async function morning() {
   await morningIssues(date).catch((err) => console.error("morning issues failed", (err as Error).message));
   await morningSupplies(date).catch((err) => console.error("morning supplies failed", (err as Error).message));
   await morningViewings(date).catch((err) => console.error("morning viewings failed", (err as Error).message));
+  await morningDrives(date).catch((err) => console.error("morning drives failed", (err as Error).message));
   const { data: cars } = await db.from("vehicles").select("*").eq("status", "in_prep");
   const sold = cars ?? [];
   const today = sold.filter((v) => v.delivery_date === date)
@@ -406,7 +449,9 @@ Deno.serve(async (req) => {
   if (event === "viewing_booked") return viewingBooked(vehicle_id);
   if (event === "refresh_doing" || event === "refresh_done") return refresh(vehicle_id, event);
   if (event === "issue_added") return issueAdded(vehicle_id, issue_id);
-  if (event === "polish_requested") return polishRequested(vehicle_id);
-  if (event === "polish_suggested") return polishSuggested(vehicle_id);
+  if (event === "polish_requested") return jobRequested(vehicle_id, "polish");
+  if (event === "polish_suggested") return jobSuggested(vehicle_id, "polish");
+  if (event === "smart_requested") return jobRequested(vehicle_id, "smart");
+  if (event === "smart_suggested") return jobSuggested(vehicle_id, "smart");
   return json({ error: "unknown event" }, 400);
 });
