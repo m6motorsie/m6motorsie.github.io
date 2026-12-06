@@ -6,7 +6,7 @@ import { SUPABASE_URL, SUPABASE_ANON_KEY, LOGIN_DOMAIN, VAPID_PUBLIC_KEY } from 
 // ---------------------------------------------------------------------
 // Shown in the help sheet, so anyone can check their phone has the latest app.
 // Keep in step with the ?v= in index.html.
-const APP_VERSION = '164';
+const APP_VERSION = '165';
 const BUCKET = 'vehicle-photos';
 const PURGE_DAYS = 30;
 
@@ -1339,7 +1339,10 @@ async function cycleReady(v, btn, next = v.ready_state === 'doing' ? 'done' : 'd
 // taps one and picks a level; the DB stamps who and when and writes it on the
 // work log. Low / flat / empty ones are listed on the Overview.
 // ---------------------------------------------------------------------
-const POWERTRAINS = [['', 'Petrol / diesel'], ['hybrid', 'Hybrid'], ['phev', 'Plug-in hybrid'], ['ev', 'Electric']];
+// A self-charging hybrid can't be plugged in: it counts as petrol / diesel (fuel
+// only); old cars saved as 'hybrid' are shown the same way (v165)
+const POWERTRAINS = [['', 'Petrol / diesel / hybrid'], ['phev', 'Plug-in hybrid'], ['ev', 'Electric']];
+const PLUG_IN = ['phev', 'ev'];
 const powertrainName = k => POWERTRAINS.find(([key]) => key === k)?.[1] || '';
 const GAUGE_STALE_DAYS = 7;  // after this the last check is shown faded with a "?"
 const GAUGES = {
@@ -1349,7 +1352,7 @@ const GAUGES = {
     levels: [['full', 'Full', 'Charged — ready to go', 3], ['half', 'Half', 'About half', 2],
       ['low', 'Low', 'Needs a charge / a drive soon', 1], ['flat', 'Flat', 'Won’t start — needs a jump or a charge', 0]],
     bad: ['low', 'flat'],
-    on: v => !!v.powertrain,
+    on: v => PLUG_IN.includes(v.powertrain),  // only cars you can plug in
   },
   fuel: {
     title: '⛽ Fuel', col: 'fuel_level', at: 'fuel_at', by: 'fuel_by',
@@ -2622,7 +2625,7 @@ function openVehicleForm({ vehicle = null, convert = false } = {}) {
     <label>Colour<input name="color" value="${esc(v.color)}" autocapitalize="words"></label>
     <div class="swatches" id="swatches">${COLOURS.map(([n, h]) => `<button type="button" class="swatch" data-colour="${n}"><span class="dot" style="background:${h}"></span>${n}</button>`).join('')}</div>
     ${batteryReady() ? `<div class="section-label">Engine</div>
-    <div class="pills" id="ptPills">${POWERTRAINS.map(([k, label]) => `<label class="pill"><input type="radio" name="powertrain" value="${k}" ${(v.powertrain || '') === k ? 'checked' : ''}><span>${k ? '🔋 ' : ''}${label}</span></label>`).join('')}</div>` : ''}
+    <div class="pills" id="ptPills">${POWERTRAINS.map(([k, label]) => `<label class="pill"><input type="radio" name="powertrain" value="${k}" ${(PLUG_IN.includes(v.powertrain) ? v.powertrain : '') === k ? 'checked' : ''}><span>${k ? '🔋 ' : ''}${label}</span></label>`).join('')}</div>` : ''}
     <label>VRT / NCT<input name="vrt_nct" value="${esc(v.vrt_nct)}" placeholder="e.g. done, VRT pending, 12 Oct"></label>
     <fieldset><legend>Services needed${isNew ? ' — pick at least one' : ''}</legend><div class="pills" id="svcPills">
       <label class="pill all"><input type="checkbox" id="svcAll" ${CLEANING.every(s => services.includes(s.key)) ? 'checked' : ''}><span>All</span></label>
@@ -4737,9 +4740,9 @@ const HELP = [
     <p>It shows on the card in orange for everyone until someone taps it and marks it <b>Fixed</b> — then it goes on the car’s work log.</p>
     <p><b>Mats:</b> if a set on the shelf may fit the car, the app says so — tap <b>Use for this car</b> instead of ordering. The issue then says where they are.</p>` },
   { id: 'battery', title: '🔋 Battery and ⛽ fuel', tabs: ['stock', 'sold', 'in_prep'], body: `
-    <p>Next to the plate: a <b>⛽ fuel</b> gauge on every car (not on fully electric ones) and a <b>🔋 battery</b> on hybrid and electric cars. Moved a car, filled it or charged it? <b>Tap the gauge</b> and pick the level. Anyone can do it — your name and the time are saved, and it goes on the car’s work log.</p>
+    <p>Next to the plate: a <b>⛽ fuel</b> gauge on every car (not on fully electric ones) and a <b>🔋 battery</b> on plug-in hybrids and electric cars. Moved a car, filled it or charged it? <b>Tap the gauge</b> and pick the level. Anyone can do it — your name and the time are saved, and it goes on the car’s work log.</p>
     <p>Green = full, amber = half, orange = low, red = flat / empty, dashed “Check” = nobody has checked it yet. A faded one with “?” wasn’t checked for a week. Managers see the low ones on the <b>Overview</b> (“To charge / to fuel”).</p>
-    <p>A manager says which cars are hybrid / electric in the car form (<b>More → Edit → Engine</b>).</p>` },
+    <p>The battery is only on cars you can plug in: a manager ticks <b>Plug-in hybrid</b> or <b>Electric</b> in the car form (<b>More → Edit → Engine</b>). A normal hybrid charges itself, so it only has the fuel gauge.</p>` },
   { id: 'drives', title: '🚗 Cars that need a drive', tabs: ['stock'], body: `
     <p>Sales team: a stock car that has been on site <b>30 days or more without a drive</b> shows a pink <b>🚗 … take it for a drive</b> line. Take it out, then <b>tap that pink line</b> → <b>✓ Driven today</b> (you can note the fuel too) — the reminder goes and the 30 days start again. Coming back from a <b>test drive</b> counts as a drive too.</p>
     <p>The list is on the <b>Overview</b> (“Need a drive”), and new ones are sent to you at 8am.</p>` },
