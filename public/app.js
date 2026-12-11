@@ -6,7 +6,7 @@ import { SUPABASE_URL, SUPABASE_ANON_KEY, LOGIN_DOMAIN, VAPID_PUBLIC_KEY } from 
 // ---------------------------------------------------------------------
 // Shown in the help sheet, so anyone can check their phone has the latest app.
 // Keep in step with the ?v= in index.html.
-const APP_VERSION = '165';
+const APP_VERSION = '166';
 const BUCKET = 'vehicle-photos';
 const PURGE_DAYS = 30;
 
@@ -130,6 +130,12 @@ function dayName(dateStr) {
   if (diff === -1) return 'Yesterday';
   return new Date(`${dateStr}T00:00`).toLocaleDateString('en-IE', { weekday: 'short', day: 'numeric', month: 'short' });
 }
+
+// A sold car's delivery day was changed in the last 3 days (055_*.sql): "📅 MOVED" on the card
+const MOVED_DAYS = 3;
+const deliveryMoved = v => !!v.delivery_moved_at && v.status === 'in_prep'
+  && Date.now() - new Date(v.delivery_moved_at).getTime() < MOVED_DAYS * 86400000;
+const plainDay = d => new Date(`${d}T00:00`).toLocaleDateString('en-IE', { weekday: 'short', day: 'numeric', month: 'short' });
 
 // "Today · 5PM", "Fri 2 Oct", or the old free-text day for older records.
 function deliveryLabel(v) {
@@ -1503,6 +1509,11 @@ function cardHTML(v) {
       ? `<div class="delivery-box${cls}${tap ? ' tap' : ''}"${tap}><small>${label}</small><b>${esc(day)}</b>${time ? `<span>${esc(time)}</span>` : ''}</div>`
       : `<div class="delivery-box none${tap ? ' tap' : ''}"${tap}><small>Delivery</small><b>No date</b></div>`;
   }
+  // The customer changed the day: say so, so nobody preps a car that isn't going out
+  if (sold && deliveryMoved(v)) {
+    const was = [plainDay(v.delivery_moved_from), clean(v.delivery_moved_from_time)].filter(Boolean).join(' ');
+    chips.unshift(`<span class="chip moved" title="Delivery day changed ${esc(fmtDate(v.delivery_moved_at))}">📅 MOVED · was ${esc(was)}${v.delivery_moved_by ? ` · by ${esc(nameOf(v.delivery_moved_by))}` : ''}</span>`);
+  }
   if (sold) {
     chips.push(v.stock_status === 'due_in' ? '<span class="chip warn">Due in</span>' : '<span class="chip">On site</span>');
   }
@@ -1800,7 +1811,7 @@ function printSoldList() {
     rows.push({ cells: [
       { html: [v.reg_ie, v.reg_imp].map(clean).filter(Boolean).map(esc).join('<br>'), cls: 'plate-cell' },
       { html: `${carCell(v)}${clean(v.seller) ? `<br><small>Sold by ${esc(v.seller)}</small>` : ''}` },
-      { html: `${esc(deliveryLabel(v) || '—')}<br><small>${where}</small>` },
+      { html: `${esc(deliveryLabel(v) || '—')}<br><small>${where}</small>${deliveryMoved(v) ? `<br><small><strong>MOVED</strong> · was ${esc(plainDay(v.delivery_moved_from))}</small>` : ''}` },
       { html: notes, cls: 'notes-cell' },
     ] });
   }
@@ -4721,6 +4732,7 @@ const HELP = [
     <p>The Deliveries tab groups the sold cars by delivery day: <b>Overdue</b>, <b>Today</b>, <b>Tomorrow</b>…</p>
     <p>Each morning the manager prints the day’s job sheet (<b>🖨 Print deliveries list</b>). It lists the cars by delivery day — plate, car, delivery and notes; the jobs are tapped in the app.</p>
     <p>Cars going out <b>today</b> have a red outline, and the red number on the Deliveries tab says how many.</p>
+    <p><b>📅 MOVED · was …</b> — the customer changed the day. The sold-cars people and whoever is working on the car get a notification; the yellow tag stays on the card for 3 days and the change goes on the car’s <b>🔧 Log</b>. Check the new day before you prep it.</p>
     <p><b>Delivery prep</b> (the sold-cars person): tap <b>▶ Start prep</b> when you take the car — the boss gets a notification — and <b>✓ Ready to go</b> when it’s done. When the customer takes it, the sales team taps <b>✓ Delivered</b>.</p>` },
   { id: 'refresh', title: 'Refresh list', tabs: ['refresh'], body: `
     <p>The <b>Refresh</b> tab is the list of cars in the yard that need a quick refresh. (Viewings and trade washes stay on the <b>Viewings</b> tab.)</p>

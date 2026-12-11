@@ -12,6 +12,8 @@
 //   polish_requested { vehicle_id } Polish was asked for on a car     → the polish team (Polish job ticked)
 //   polish_suggested { vehicle_id } the polish team suggests a polish → the sales team
 //   smart_requested / smart_suggested { vehicle_id } the same for Smart Repair (054_*.sql)
+//   delivery_moved { vehicle_id } a sold car's delivery day changed (055_*.sql)
+//                                → "sold alerts" + sold-cars people + whoever is working on it, except who moved it
 //   trade_wash_asked { trade_id } sales asked for a trade car to be washed → refresh people except who asked
 //   trade_wash_done  { trade_id } the trade car is washed                 → whoever asked (045_*.sql)
 //   supply_added { supply_id }   someone asked for supplies → "supplies alerts" people + sales team, except who asked
@@ -122,6 +124,35 @@ async function ready(vehicle_id: string, event: "ready_doing" | "ready_done") {
     url: "./?tab=sold",
     tag: `ready-${v.id}`,
   }, { onlyUsers: await soldAlertUsers(), exceptUser: v.ready_by ?? undefined }));
+}
+
+// "Thu 11 Dec" for a yyyy-mm-dd date
+const dayOf = (d?: string | null) => d
+  ? new Intl.DateTimeFormat("en-IE", { timeZone: "UTC", weekday: "short", day: "numeric", month: "short" }).format(new Date(`${d}T12:00:00Z`))
+  : "";
+
+async function deliveryMoved(vehicle_id: string) {
+  const { data: v } = await db.from("vehicles").select("*").eq("id", vehicle_id).maybeSingle();
+  if (!v || v.status !== "in_prep" || !recent(v.delivery_moved_at)) return json({ skipped: "no such change" });
+  if (!(await claim(`delivery_moved:${vehicle_id}:${v.delivery_moved_at}`))) return json({ skipped: "already sent" });
+  const { data: sold } = await db.from("profiles").select("id").or("sold_alerts.eq.true,handles_sold.eq.true");
+  const people = new Set((sold ?? []).map((p) => p.id as string));
+  // anyone with a job under way on this car, and whoever is doing the delivery prep
+  for (const k of ["first", "polish", "full", "bodykit", "smart"]) {
+    if (v[`${k}_state`] === "doing" && v[`${k}_by`]) people.add(v[`${k}_by`]);
+  }
+  if (v.ready_state !== "pending" && v.ready_by) people.add(v.ready_by);
+  const who = await nameOf(v.delivery_moved_by);
+  const was = [dayOf(v.delivery_moved_from), v.delivery_moved_from_time].filter(Boolean).join(" ");
+  const now = v.delivery_date ? [dayOf(v.delivery_date), v.delivery_time].filter(Boolean).join(" ") : "no date yet";
+  const today = dublinNow().date;
+  return json(await send({
+    title: `📅 Delivery moved: ${carOf(v)}`,
+    body: [plateOf(v), `was ${was} → now ${now}`, v.delivery_moved_from === today && "not going out today", `by ${who}`]
+      .filter(Boolean).join(" · "),
+    url: `./?car=${v.id}`,
+    tag: `moved-${v.id}`,
+  }, { onlyUsers: [...people], exceptUser: v.delivery_moved_by ?? undefined }));
 }
 
 async function loanReturned(vehicle_id: string) {
@@ -446,6 +477,7 @@ Deno.serve(async (req) => {
   if (event === "new_stock") return newStock(vehicle_id);
   if (event === "ready_doing" || event === "ready_done") return ready(vehicle_id, event);
   if (event === "loan_returned") return loanReturned(vehicle_id);
+  if (event === "delivery_moved") return deliveryMoved(vehicle_id);
   if (event === "viewing_booked") return viewingBooked(vehicle_id);
   if (event === "refresh_doing" || event === "refresh_done") return refresh(vehicle_id, event);
   if (event === "issue_added") return issueAdded(vehicle_id, issue_id);

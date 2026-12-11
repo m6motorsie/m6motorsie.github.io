@@ -245,6 +245,8 @@ main .tabs, main .toolbar { max-width: 900px; margin-left: auto; margin-right: a
 }
 .chip.urgent { background: var(--urgent); border-color: var(--urgent); color: #fff; font-weight: 700; }
 .chip.warn { background: var(--doing-bg); border-color: var(--doing-bd); color: var(--doing-fg); }
+.chip.moved { background: #fef08a; border-color: #eab308; color: #713f12; font-weight: 800; }
+@media (prefers-color-scheme: dark) { .chip.moved { background: #713f12; border-color: #ca8a04; color: #fef9c3; } }
 .delivery-box { flex: none; display: grid; justify-items: center; text-align: center; line-height: 1.15;
   min-width: 78px; max-width: 42%; padding: 6px 10px; border-radius: 10px;
   background: var(--surface-2); border: 1.5px solid var(--border); }
