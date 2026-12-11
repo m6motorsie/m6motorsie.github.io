@@ -6,7 +6,7 @@ import { SUPABASE_URL, SUPABASE_ANON_KEY, LOGIN_DOMAIN, VAPID_PUBLIC_KEY } from 
 // ---------------------------------------------------------------------
 // Shown in the help sheet, so anyone can check their phone has the latest app.
 // Keep in step with the ?v= in index.html.
-const APP_VERSION = '167';
+const APP_VERSION = '168';
 const BUCKET = 'vehicle-photos';
 const PURGE_DAYS = 30;
 
@@ -1442,8 +1442,38 @@ function openGaugeSheet(v, kind) {
 }
 
 // The plates with the car's gauges beside them (card heads only)
+// 🔍 Check: free plate checks on other sites (no free Irish plate API to pull data in).
+// The plate is copied, the site opens in a new tab — managers and the sales team.
+const canLookup = () => isAdmin() || canTestdrive();
+const LOOKUPS = [
+  { plate: 'reg_ie', url: 'https://www.motorcheck.ie/', title: '🇮🇪 MotorCheck — free check', what: 'Make, model, version, body, fuel, gearbox and registered colour.' },
+  { plate: 'reg_imp', url: 'https://www.gov.uk/check-mot-history', title: '🇬🇧 MOT history (GOV.UK)', what: 'UK MOT tests and mileage, make, colour, fuel.' },
+  { plate: 'reg_imp', url: 'https://www.gov.uk/get-vehicle-information-from-dvla', title: '🇬🇧 Vehicle information (DVLA)', what: 'First registered, engine size, CO2, tax status.' },
+];
+const lookupHTML = v => canLookup() && v.status !== 'delivered' && (clean(v.reg_ie) || clean(v.reg_imp))
+  ? '<button type="button" class="batt lookup" data-act="lookup" title="Check this plate (free)" aria-label="Check this plate">🔍</button>' : '';
+
+function openLookupSheet(v) {
+  const car = [v.make, v.model].map(clean).filter(Boolean).join(' ');
+  const links = LOOKUPS.filter(l => clean(v[l.plate])).map(l => {
+    const plate = clean(v[l.plate]).toUpperCase();
+    return `<a class="lookup-link" href="${l.url}" target="_blank" rel="noopener noreferrer" data-copy="${esc(plate)}">
+      <b>${l.title}</b><span class="muted">${esc(l.what)}</span><small>Plate ${esc(plate)} — copied, paste it on the site</small></a>`;
+  }).join('');
+  const sheet = openSheet(`${sheetHead('🔍 Check this plate')}
+    <div class="hold-car">${plateHTML(v)}<span class="muted">${esc(car)}</span></div>
+    <p class="muted" style="margin:4px 0 10px">Free checks on other websites. Tap one: the plate is copied and the site opens — paste it in its search box.</p>
+    <div class="lookup-list">${links}</div>
+    <div class="sheet-actions"><button type="button" class="btn ghost" data-close>Close</button></div>`);
+  sheet.addEventListener('click', e => {
+    const a = e.target.closest('[data-copy]');
+    if (!a) return;
+    navigator.clipboard?.writeText(a.dataset.copy).then(() => toast(`${a.dataset.copy} copied — paste it on the site`), () => {});
+  });
+}
+
 function platesWithGauges(v) {
-  const gauges = gaugeHTML(v, 'battery') + gaugeHTML(v, 'fuel');
+  const gauges = gaugeHTML(v, 'battery') + gaugeHTML(v, 'fuel') + lookupHTML(v);
   return gauges ? `<div class="plate-row">${plateHTML(v)}${gauges}</div>` : plateHTML(v);
 }
 
@@ -1911,6 +1941,7 @@ async function onListClick(e) {
   if (act === 'deliverydate') return isAdmin() && openDeliveryDateForm(v);
   if (act === 'sell') return salesManager() && openVehicleForm({ vehicle: v, convert: true });
   if (act === 'photo') return openPhoto(v);
+  if (act === 'lookup') return canLookup() && openLookupSheet(v);
   if (act === 'gauge') return openGaugeSheet(v, btn.dataset.gauge);  // battery / fuel: anyone on staff (052, 054)
   if (act === 'issues') return openIssueSheet(v);
   if (act === 'worklog') return openWorkSheet(v);

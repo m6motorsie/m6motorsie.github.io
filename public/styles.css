@@ -977,3 +977,11 @@ button.chip.drive:active { transform: scale(.97); }
 /* Stock: clear cars that already left (v167) */
 .tidy-row { grid-column: 1 / -1; text-align: center; margin: 18px 0 8px; }
 .tidy-row .link-btn { opacity: .75; }
+
+/* 🔍 Check this plate (v168) */
+.batt.lookup { color: var(--muted); font-size: 13px; padding: 0 6px; }
+.lookup-list { display: grid; gap: 8px; }
+.lookup-link { display: grid; gap: 2px; padding: 12px 14px; border: 1px solid var(--border); border-radius: 12px;
+  text-decoration: none; color: inherit; background: var(--surface); }
+.lookup-link:active { transform: scale(.99); }
+.lookup-link small { color: #2563eb; font-weight: 600; }
