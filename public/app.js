@@ -6,7 +6,7 @@ import { SUPABASE_URL, SUPABASE_ANON_KEY, LOGIN_DOMAIN, VAPID_PUBLIC_KEY } from 
 // ---------------------------------------------------------------------
 // Shown in the help sheet, so anyone can check their phone has the latest app.
 // Keep in step with the ?v= in index.html.
-const APP_VERSION = '172';
+const APP_VERSION = '173';
 const BUCKET = 'vehicle-photos';
 const PURGE_DAYS = 30;
 
@@ -560,6 +560,88 @@ const ago = ts => {
   const d = Math.round(h / 24);
   return d === 1 ? 'yesterday' : d < 7 ? `${d} days ago` : fmtDate(ts, false);
 };
+
+// Draw on a photo (dent photos, v173): a pen to circle the dent so it shows.
+// Resolves with the marked photo (a File), or null if cancelled / nothing drawn.
+function openMarkup(src, { title = 'Circle the dent', cancel = 'Cancel' } = {}) {
+  return new Promise(resolve => {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';  // photos already saved come from Supabase Storage
+    img.onerror = () => { toast('Couldn’t open this photo', { error: true }); resolve(null); };
+    img.onload = () => {
+      const scale = Math.min(1, 1600 / Math.max(img.naturalWidth, img.naturalHeight));
+      const W = Math.round(img.naturalWidth * scale), H = Math.round(img.naturalHeight * scale);
+      const box = document.createElement('div');
+      box.className = 'markup';
+      box.innerHTML = `<div class="markup-bar">
+          <button type="button" class="btn small ghost" data-mk="cancel">${esc(cancel)}</button>
+          <strong>${esc(title)}</strong>
+          <button type="button" class="btn small primary" data-mk="done">✓ Done</button>
+        </div>
+        <div class="markup-stage"><canvas></canvas></div>
+        <div class="markup-tools">
+          ${['#ef4444', '#facc15', '#ffffff'].map((c, i) => `<button type="button" class="mk-color${i ? '' : ' on'}" data-mk-color="${c}" style="--c:${c}" aria-label="Pen colour"></button>`).join('')}
+          <button type="button" class="btn small ghost" data-mk="undo">↶ Undo</button>
+          <button type="button" class="btn small ghost" data-mk="clear">Clear</button>
+        </div>
+        <p class="markup-hint">Draw round the dent with your finger.</p>`;
+      document.body.appendChild(box);
+      const cv = box.querySelector('canvas');
+      cv.width = W; cv.height = H;
+      const ctx = cv.getContext('2d');
+      const lw = Math.max(5, Math.round(Math.max(W, H) / 140));
+      const strokes = [];
+      let color = '#ef4444', cur = null;
+      const pen = c => { ctx.strokeStyle = c; ctx.lineWidth = lw; ctx.lineCap = 'round'; ctx.lineJoin = 'round'; };
+      const drawStroke = st => {
+        pen(st.color);
+        ctx.beginPath();
+        st.pts.forEach(([x, y], i) => i ? ctx.lineTo(x, y) : ctx.moveTo(x, y));
+        if (st.pts.length === 1) ctx.lineTo(st.pts[0][0] + 0.1, st.pts[0][1]);
+        ctx.stroke();
+      };
+      const redraw = () => { ctx.drawImage(img, 0, 0, W, H); strokes.forEach(drawStroke); };
+      redraw();
+      const pos = e => { const r = cv.getBoundingClientRect(); return [(e.clientX - r.left) * W / r.width, (e.clientY - r.top) * H / r.height]; };
+      cv.addEventListener('pointerdown', e => {
+        e.preventDefault();
+        cv.setPointerCapture?.(e.pointerId);
+        cur = { color, pts: [pos(e)] };
+        strokes.push(cur);
+        drawStroke(cur);
+      });
+      cv.addEventListener('pointermove', e => {
+        if (!cur) return;
+        const last = cur.pts[cur.pts.length - 1], pt = pos(e);
+        cur.pts.push(pt);
+        pen(cur.color);
+        ctx.beginPath(); ctx.moveTo(...last); ctx.lineTo(...pt); ctx.stroke();
+      });
+      const end = () => { cur = null; };
+      cv.addEventListener('pointerup', end);
+      cv.addEventListener('pointercancel', end);
+      const close = v => { box.remove(); resolve(v); };
+      box.addEventListener('click', e => {
+        const c = e.target.closest('[data-mk-color]');
+        if (c) { color = c.dataset.mkColor; box.querySelectorAll('.mk-color').forEach(b => b.classList.toggle('on', b === c)); return; }
+        const act = e.target.closest('[data-mk]')?.dataset.mk;
+        if (act === 'undo') { strokes.pop(); redraw(); }
+        if (act === 'clear') { strokes.length = 0; redraw(); }
+        if (act === 'cancel') close(null);
+        if (act === 'done') {
+          if (!strokes.length) return close(null);
+          try {
+            cv.toBlob(b => close(b ? new File([b], 'dent.jpg', { type: 'image/jpeg' }) : null), 'image/jpeg', 0.9);
+          } catch {
+            toast('Couldn’t save the drawing on this photo — take it again', { error: true });
+            close(null);
+          }
+        }
+      });
+    };
+    img.src = src;
+  });
+}
 
 async function uploadPhoto(file) {
   const [blob, small] = await Promise.all([compressImage(file), compressImage(file, 320, 0.72)]);
@@ -2129,23 +2211,40 @@ function openHoldForm(v, kind) {
     const box = $('#dentPhotos', form);
     if (!box) return;
     const tiles = [
-      ...keptPhotos.map((p, i) => `<span class="dp"><img src="${esc(photoSrc(p) ?? '')}" alt=""><button type="button" data-drop-kept="${i}" aria-label="Remove">✕</button></span>`),
-      ...newPhotos.map((file, i) => `<span class="dp"><img src="${preview(file)}" alt=""><button type="button" data-drop-new="${i}" aria-label="Remove">✕</button></span>`),
+      ...keptPhotos.map((p, i) => `<span class="dp"><img src="${esc(photoSrc(p) ?? '')}" alt=""><button type="button" data-drop-kept="${i}" aria-label="Remove">✕</button><button type="button" class="dp-pen" data-mark-kept="${i}" aria-label="Draw on this photo">✏️</button></span>`),
+      ...newPhotos.map((file, i) => `<span class="dp"><img src="${preview(file)}" alt=""><button type="button" data-drop-new="${i}" aria-label="Remove">✕</button><button type="button" class="dp-pen" data-mark-new="${i}" aria-label="Draw on this photo">✏️</button></span>`),
     ];
     const room = keptPhotos.length + newPhotos.length < MAX_DENT_PHOTOS;
-    box.innerHTML = tiles.join('') + (room ? `<label class="dp add">📷<small>Add photo</small><input type="file" accept="image/*" id="dentPhotoInput" hidden></label>` : '');
+    box.innerHTML = tiles.join('') + (room ? `<label class="dp add">📷<small>Add photo</small><input type="file" accept="image/*" id="dentPhotoInput" hidden></label>` : '')
+      + (tiles.length ? '<small class="dp-tip">✏️ on a photo: circle the dent</small>' : '');
   };
   drawDentPhotos();
-  form.addEventListener('change', e => {
+  form.addEventListener('change', async e => {
     if (e.target.id !== 'dentPhotoInput') return;
-    const file = e.target.files?.[0];
-    if (file && keptPhotos.length + newPhotos.length < MAX_DENT_PHOTOS) newPhotos.push(file);
+    let file = e.target.files?.[0];
+    if (!file || keptPhotos.length + newPhotos.length >= MAX_DENT_PHOTOS) return drawDentPhotos();
+    // straight to the pen: circle the dent (Skip keeps the photo as it is)
+    const marked = await openMarkup(preview(file), { cancel: 'Skip' });
+    if (marked) { URL.revokeObjectURL(previews.get(file)); previews.delete(file); file = marked; }
+    newPhotos.push(file);
     drawDentPhotos();
   });
-  form.addEventListener('click', e => {
+  form.addEventListener('click', async e => {
     const k = e.target.closest('[data-drop-kept]'), n = e.target.closest('[data-drop-new]');
     if (k) { keptPhotos.splice(Number(k.dataset.dropKept), 1); drawDentPhotos(); }
     if (n) { newPhotos.splice(Number(n.dataset.dropNew), 1); drawDentPhotos(); }
+    const mk = e.target.closest('[data-mark-kept]'), mn = e.target.closest('[data-mark-new]');
+    if (mn) {
+      const i = Number(mn.dataset.markNew), file = newPhotos[i];
+      const marked = await openMarkup(preview(file));
+      if (marked) { URL.revokeObjectURL(previews.get(file)); previews.delete(file); newPhotos[i] = marked; drawDentPhotos(); }
+    }
+    if (mk) {
+      // a saved photo: the drawn copy is uploaded on Save, the old file deleted then
+      const i = Number(mk.dataset.markKept);
+      const marked = await openMarkup((await fullPhotoUrl(keptPhotos[i])) ?? photoSrc(keptPhotos[i]) ?? '');
+      if (marked) { keptPhotos.splice(i, 1); newPhotos.push(marked); drawDentPhotos(); }
+    }
   });
   form.onsubmit = async e => {
     e.preventDefault();

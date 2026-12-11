@@ -1004,3 +1004,18 @@ button.chip.drive:active { transform: scale(.97); }
 /* Other jobs named (v172): done green, to do plain */
 .other-jobs .oj.done { color: #16a34a; font-weight: 600; }
 @media (prefers-color-scheme: dark) { .other-jobs .oj.done { color: #4ade80; } }
+
+/* Draw on a dent photo (v173) */
+.dent-photo-edit .dp .dp-pen { top: auto; bottom: 2px; right: 2px; font-size: 12px; background: rgba(0,0,0,.65); }
+.dp-tip { flex-basis: 100%; color: var(--muted); font-size: 12px; }
+.markup { position: fixed; inset: 0; z-index: 55; background: #000; color: #fff; display: grid; grid-template-rows: auto 1fr auto auto;
+  padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom); }
+.markup-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 12px; }
+.markup-bar strong { font-size: 15px; }
+.markup-stage { min-height: 0; display: grid; place-items: center; padding: 0 8px; }
+.markup canvas { max-width: 100%; max-height: 100%; touch-action: none; border-radius: 6px; cursor: crosshair; }
+.markup-tools { display: flex; align-items: center; justify-content: center; gap: 10px; padding: 10px; }
+.mk-color { width: 30px; height: 30px; border-radius: 50%; border: 3px solid transparent; background: var(--c); cursor: pointer; box-shadow: 0 0 0 1px rgba(255,255,255,.4); }
+.mk-color.on { border-color: #fff; box-shadow: 0 0 0 2px #2563eb; }
+.markup .btn.ghost { color: #fff; border-color: rgba(255,255,255,.35); background: transparent; }
+.markup-hint { margin: 0 0 10px; text-align: center; font-size: 12px; color: rgba(255,255,255,.65); }
