@@ -973,3 +973,7 @@ button.chip.drive:active { transform: scale(.97); }
   .btn.smart-btn:not(.on) { color: #67e8f9; }
   .chip.drive { background: #3b0d17; color: #fda4af; }
 }
+
+/* Stock: clear cars that already left (v167) */
+.tidy-row { grid-column: 1 / -1; text-align: center; margin: 18px 0 8px; }
+.tidy-row .link-btn { opacity: .75; }

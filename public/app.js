@@ -6,7 +6,7 @@ import { SUPABASE_URL, SUPABASE_ANON_KEY, LOGIN_DOMAIN, VAPID_PUBLIC_KEY } from 
 // ---------------------------------------------------------------------
 // Shown in the help sheet, so anyone can check their phone has the latest app.
 // Keep in step with the ?v= in index.html.
-const APP_VERSION = '166';
+const APP_VERSION = '167';
 const BUCKET = 'vehicle-photos';
 const PURGE_DAYS = 30;
 
@@ -1720,7 +1720,10 @@ function listHTML(tab) {
         : tab === 'dent' ? dentHTML(list) : list.map(cardHTML).join('');
     if (tab === 'refresh') return refreshHTML(list);
     if (!S.search && tab === 'viewing') return viewingStatsHTML() + tradeWashHTML() + (here || (washShown().length ? '' : `<p class="empty">${EMPTY[tab]}</p>`));
-    if (!S.search) return here || `<p class="empty">${EMPTY[tab]}</p>`;
+    // Managers: clear cars that left before the app was used properly (never marked sold / delivered)
+    const tidy = tab === 'stock' && isAdmin() && list.length
+      ? '<p class="tidy-row"><button type="button" class="link-btn" data-tidy-stock>🧹 Cars no longer here? Clear them from the app</button></p>' : '';
+    if (!S.search) return (here || `<p class="empty">${EMPTY[tab]}</p>`) + tidy;
 
     const shown = new Set(list.map(v => v.id));
     const elsewhere = $$('.tabs button:not([hidden])').map(b => b.dataset.tab)
@@ -1883,6 +1886,7 @@ function printCurrentList() {
 // Card actions
 // ---------------------------------------------------------------------
 async function onListClick(e) {
+  if (e.target.closest('[data-tidy-stock]')) return openTidyStock();
   const go = e.target.closest('[data-goto-tab]');
   if (go) { switchTab(go.dataset.gotoTab); window.scrollTo(0, 0); return; }
   if (e.target.closest('[data-clear-viewings]')) {
@@ -2495,6 +2499,55 @@ function openCarPicker({ title, intro = '', cars, allButton = false, quick = nul
   $('#pickAll', sheet)?.addEventListener('click', () => { $$('#pickList [data-id]', sheet).forEach(b => picked.add(b.dataset.id)); draw(); update(); });
   $('#pickNone', sheet).onclick = () => { picked.clear(); draw(); update(); };
   $('#pickGo', sheet).onclick = () => onAction(cars.filter(v => picked.has(v.id)));
+}
+
+// Stock cars that already left (sold / gone before the app was used for everything):
+// tick them and they're deleted, after an Undo. Pay records (service_completions) stay.
+function openTidyStock() {
+  openCarPicker({
+    title: '🧹 Cars no longer here',
+    intro: 'Oldest first. Tick the cars that are gone (sold or taken away and never marked in the app). They are removed from the app — the jobs already done on them stay in the pay report.',
+    cars: [...S.vehicles.values()].filter(v => v.status === 'stock')
+      .sort((a, b) => new Date(a.created_at ?? 0) - new Date(b.created_at ?? 0) || byMakeModel(a, b)),
+    note: v => {
+      const d = daysSince(v.created_at);
+      return [`in the app ${d === 0 ? 'since today' : d === 1 ? '1 day' : `${d} days`}`,
+        v.stock_status === 'due_in' && 'due in', v.hold === 'loan' && 'on loan', v.hold === 'bodyshop' && 'at the bodyshop']
+        .filter(Boolean).join(' · ');
+    },
+    actionLabel: '🗑 Remove from the app',
+    onAction: cars => {
+      const btn = $('#pickGo');
+      if (!confirmTap(btn, `Tap again to remove ${plural(cars.length, 'car')}`)) return;
+      closeSheet();
+      tidyStock(cars);
+    },
+  });
+}
+
+function tidyStock(cars) {
+  cars.forEach(v => S.vehicles.delete(v.id));
+  renderAll();
+  let undone = false;
+  const save = setTimeout(async () => {
+    if (undone) return;
+    let failed = 0;
+    for (const v of cars) {
+      try {
+        const { error } = await sb.from('vehicles').delete().eq('id', v.id);
+        if (error) throw error;
+        await removePhotos([v.photo_path, ...(v.dent_photos ?? [])]).catch(() => {});
+      } catch (err) {
+        failed++;
+        S.vehicles.set(v.id, v);
+        toast(errorText(err), { error: true });
+      }
+    }
+    if (failed) renderAll();
+  }, 8000);
+  toast(`${plural(cars.length, 'car')} removed from the app`, {
+    action: { label: 'Undo', run: () => { undone = true; clearTimeout(save); cars.forEach(v => S.vehicles.set(v.id, v)); renderAll(); } },
+  });
 }
 
 const byMakeModel = (a, b) => [a.make, a.model].join(' ').localeCompare([b.make, b.model].join(' '));
