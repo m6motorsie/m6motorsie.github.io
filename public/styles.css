@@ -985,3 +985,19 @@ button.chip.drive:active { transform: scale(.97); }
   text-decoration: none; color: inherit; background: var(--surface); }
 .lookup-link:active { transform: scale(.99); }
 .lookup-link small { color: #2563eb; font-weight: 600; }
+
+/* Valet shed costs (v169) */
+.cost-controls { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
+.cost-nav { display: flex; align-items: center; gap: 10px; }
+.cost-nav strong { min-width: 84px; text-align: center; }
+.cost-out { display: flex; gap: 6px; }
+.seg { display: inline-flex; background: var(--surface-2); border: 1px solid var(--border); border-radius: 10px; padding: 3px; }
+.seg button { border: 0; background: none; color: inherit; font: inherit; font-weight: 600; padding: 6px 14px; border-radius: 8px; cursor: pointer; }
+.seg button.on { background: var(--surface); box-shadow: 0 1px 3px rgba(0,0,0,.15); }
+.cost-total { display: grid; gap: 2px; margin-bottom: 14px; }
+.cost-total small { color: var(--muted); font-weight: 600; }
+.cost-total b { font-size: 30px; font-variant-numeric: tabular-nums; letter-spacing: -.02em; }
+.cost-bars .ov-bar { grid-template-columns: minmax(120px, 190px) 1fr auto; cursor: default; }
+.cost-bars .ov-bar strong small { font-weight: 600; margin-left: 4px; }
+.cost-row { align-items: center; }
+.cost-amount { font-variant-numeric: tabular-nums; white-space: nowrap; margin-left: auto; padding: 0 6px; }

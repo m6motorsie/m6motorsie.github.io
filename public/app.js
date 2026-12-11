@@ -6,7 +6,7 @@ import { SUPABASE_URL, SUPABASE_ANON_KEY, LOGIN_DOMAIN, VAPID_PUBLIC_KEY } from 
 // ---------------------------------------------------------------------
 // Shown in the help sheet, so anyone can check their phone has the latest app.
 // Keep in step with the ?v= in index.html.
-const APP_VERSION = '168';
+const APP_VERSION = '169';
 const BUCKET = 'vehicle-photos';
 const PURGE_DAYS = 30;
 
@@ -48,6 +48,7 @@ const TAB_TITLE = { viewing: 'Viewings', refresh: 'Refresh', stock: 'Stock', in_
 const ICON = {
   back: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>',
   team: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.8-3.5 3.4-5.5 6.5-5.5s5.7 2 6.5 5.5"/><circle cx="17" cy="9" r="2.8"/><path d="M16.5 14.6c2.6.2 4.4 2 5 4.9"/></svg>',
+  euro: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 7.5A6.5 6.5 0 1 0 18 16.5"/><path d="M4 10h9M4 14h9"/></svg>',
   box: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 8l-9-5-9 5 9 5 9-5z"/><path d="M3 8v8l9 5 9-5V8"/><path d="M12 13v8"/></svg>',
   help: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9.1 9a3 3 0 0 1 5.8 1c0 2-3 2.6-3 4.5"/><circle cx="12" cy="18" r=".6" fill="currentColor"/></svg>',
   report: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>',
@@ -613,13 +614,15 @@ function setView(view) {
   $('#reportView').hidden = view !== 'report';
   $('#suppliesView').hidden = view !== 'supplies';
   $('#overviewView').hidden = view !== 'overview';
+  $('#costsView').hidden = view !== 'costs';
   $('#backBtn').hidden = view === 'main';
-  $('#viewTitle').textContent = { main: 'Dealer system', team: 'Team', report: 'Pay report', supplies: 'Supplies', overview: 'Overview' }[view];
+  $('#viewTitle').textContent = { main: 'Dealer system', team: 'Team', report: 'Pay report', supplies: 'Supplies', overview: 'Overview', costs: 'Valet shed costs' }[view];
   window.scrollTo(0, 0);
   if (view === 'overview') { renderOverview(); loadOverviewData(true); }
   if (view === 'team') renderTeam();
   if (view === 'report') renderReport();
   if (view === 'supplies') renderSupplies();
+  if (view === 'costs') { renderCosts(); loadCosts(); }
 }
 
 // The sales managers (Alan, Eanna, Derek: Sales switch) get the sales side —
@@ -636,6 +639,9 @@ function renderAll() {
   $('#overviewBtn').hidden = !salesManager();
   if (S.view === 'overview' && !salesManager()) setView('main');
   $('#teamBtn').hidden = !canManageTeam();
+  // Valet shed costs: only people given the switch on the Team screen (Bart) — 056_*.sql
+  $('#costsBtn').hidden = !canShedCosts();
+  if (S.view === 'costs' && !canShedCosts()) setView('main');
   renderOnline();
   if (S.view === 'team' && !canManageTeam()) setView('main');
   $('#meBtn').textContent = initials(S.me?.display_name);
@@ -3012,6 +3018,7 @@ function personTags(p) {
   if (p.loan_alerts) tags.push('<span class="tag alerts">🔔 Loan returns</span>');
   if (p.issue_alerts) tags.push('<span class="tag alerts">🔔 Issues</span>');
   if (p.supply_alerts) tags.push('<span class="tag alerts">🛒 Supplies</span>');
+  if (p.shed_costs) tags.push('<span class="tag">💶 Shed costs</span>');
   if (p.pay_full) tags.push('<span class="tag job">💶 Paid per Full Valet</span>');
   if (p.show_count) tags.push('<span class="tag">🏁 Counter</span>');
   if (!jobs.length && !p.handles_sold) tags.push('<span class="tag muted">Overview only</span>');
@@ -3082,6 +3089,9 @@ function openPerson(id) {
 
     ${'supply_alerts' in p ? `<div class="section-label">Supplies</div>
     ${sw('data-flag="supply_alerts"', p.supply_alerts, '🛒 Supplies alerts', 'A notification when someone asks for supplies, and at 8am what’s still to buy. (The sales team gets the “someone asked” notification anyway.)')}` : ''}
+
+    ${'shed_costs' in p ? `<div class="section-label">Valet shed costs</div>
+    ${sw('data-flag="shed_costs"', p.shed_costs, '💶 Valet shed costs', 'The € button at the top: what’s spent on the valet shed, by month and by year. Money — keep it to who needs it.')}` : ''}
 
     ${'pay_full' in p ? `<div class="section-label">Pay</div>
     ${sw('data-flag="pay_full"', p.pay_full, '💶 Paid per Full Valet', 'Shows on the pay report. Leave off for someone who does a Full Valet now and then without being paid for it.')}` : ''}
@@ -4593,6 +4603,226 @@ function supplyRow(s) {
   </div>`;
 }
 
+// ---------------------------------------------------------------------
+// Valet shed costs (Bart, 056_*.sql): every euro spent on the shed,
+// by month and by year. Only profiles.shed_costs can read / write (RLS).
+// ---------------------------------------------------------------------
+const canShedCosts = () => !!S.me?.shed_costs;
+const COST_KINDS = [
+  ['products', '🧴 Products & chemicals', '#2563eb'], ['equipment', '🔌 Equipment & tools', '#7c3aed'],
+  ['cloths', '🧽 Cloths, pads & brushes', '#0891b2'], ['repairs', '🔧 Repairs & maintenance', '#f97316'],
+  ['utilities', '💡 Water, power & rent', '#ca8a04'], ['other', '📦 Other', '#64748b'],
+];
+const kindOf = k => COST_KINDS.find(c => c[0] === k) ?? COST_KINDS[COST_KINDS.length - 1];
+const eur = n => `€${Number(n || 0).toLocaleString('en-IE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const costs = { list: null, ready: true, mode: 'month', y: new Date().getFullYear(), m: new Date().getMonth(), edit: null };
+
+async function loadCosts() {
+  if (!canShedCosts()) return;
+  const { data, error } = await sb.from('shed_costs').select('*').order('spent_on', { ascending: false }).order('id', { ascending: false });
+  costs.ready = !error;
+  costs.list = data ?? [];
+  if (S.view === 'costs') renderCosts();
+}
+
+const costKey = (y, m) => `${y}-${String(m + 1).padStart(2, '0')}`;
+const costsIn = prefix => (costs.list ?? []).filter(c => c.spent_on.startsWith(prefix));
+const costSum = list => list.reduce((t, c) => t + Number(c.amount), 0);
+
+function costKindBars(list) {
+  const total = costSum(list);
+  const rows = COST_KINDS.map(([k, label, color]) => [label, color, costSum(list.filter(c => c.category === k))]).filter(r => r[2] > 0)
+    .sort((a, b) => b[2] - a[2]);
+  if (!rows.length) return '';
+  const most = rows[0][2];
+  return `<div class="ov-bars cost-bars">${rows.map(([label, color, n]) => `<div class="ov-bar"><span>${label}</span>
+    <span class="ov-track"><span class="ov-fill" style="width:${Math.round(n / most * 100)}%;background:${color}"></span></span>
+    <strong>${eur(n)} <small class="muted">${Math.round(n / total * 100)}%</small></strong></div>`).join('')}</div>`;
+}
+
+function costRowHTML(c) {
+  const [, label] = kindOf(c.category);
+  return `<div class="supply-row cost-row" data-cost-id="${c.id}">
+    <div class="supply-main"><strong>${esc(c.description)}</strong>
+      <div class="supply-meta">${esc(dayName(c.spent_on))}${clean(c.supplier) ? ` · ${esc(c.supplier)}` : ''} · ${label}</div>
+      ${clean(c.note) ? `<div class="supply-note">${esc(c.note)}</div>` : ''}</div>
+    <strong class="cost-amount">${eur(c.amount)}</strong>
+    <div class="supply-actions">
+      <button type="button" class="btn small ghost" data-cost-do="edit">Edit</button>
+      <button type="button" class="btn small ghost danger" data-cost-do="delete" aria-label="Delete this cost">✕</button>
+    </div>
+  </div>`;
+}
+
+function renderCosts() {
+  const view = $('#costsView');
+  if (!costs.ready) {
+    view.innerHTML = '<div class="panel"><p class="muted">Valet shed costs aren’t set up yet (run 056_shed_costs.sql in Supabase).</p></div>';
+    return;
+  }
+  const e = costs.edit;
+  const past = f => [...new Set((costs.list ?? []).map(c => clean(c[f])).filter(Boolean))].sort();
+  const form = `<form class="panel form" id="costForm" autocomplete="off">
+    <h2>${e ? 'Edit cost' : 'Add a cost'}</h2>
+    <div class="grid2">
+      <label>Day<input type="date" name="spent_on" value="${esc(e?.spent_on ?? inputDate(new Date()))}" required></label>
+      <label>Amount (€)<input name="amount" inputmode="decimal" placeholder="e.g. 45.90" value="${e ? esc(Number(e.amount).toFixed(2)) : ''}" required></label>
+    </div>
+    <label>What was it?<input name="description" list="costWhat" placeholder="e.g. Snow foam 20L" value="${esc(e?.description ?? '')}" required></label>
+    <datalist id="costWhat">${past('description').map(i => `<option value="${esc(i)}">`).join('')}</datalist>
+    <div class="grid2">
+      <label>Supplier<input name="supplier" list="costWho" placeholder="e.g. Autosmart" value="${esc(e?.supplier ?? '')}"></label>
+      <label>Kind<select name="category">${COST_KINDS.map(([k, label]) => `<option value="${k}"${(e?.category ?? 'products') === k ? ' selected' : ''}>${label}</option>`).join('')}</select></label>
+    </div>
+    <datalist id="costWho">${past('supplier').map(i => `<option value="${esc(i)}">`).join('')}</datalist>
+    <label>Note (optional)<input name="note" placeholder="invoice no., paid by card…" value="${esc(e?.note ?? '')}"></label>
+    <div class="sheet-actions" style="position:static">
+      ${e ? '<button type="button" class="btn ghost" data-cost-do="cancel">Cancel</button>' : ''}
+      <button type="submit" class="btn primary">${e ? 'Save' : `${ICON.plus} Add cost`}</button>
+    </div>
+  </form>`;
+
+  if (!costs.list) { view.innerHTML = form + '<div class="panel"><p class="muted">Loading…</p></div>'; return; }
+
+  const month = costs.mode === 'month';
+  const label = month ? `${MONTHS[costs.m]} ${costs.y}` : String(costs.y);
+  const now = new Date();
+  const atNow = month ? costs.y === now.getFullYear() && costs.m === now.getMonth() : costs.y === now.getFullYear();
+  const controls = `<div class="panel cost-controls">
+    <div class="seg" role="tablist">
+      <button type="button" data-cost-mode="month" class="${month ? 'on' : ''}">Month</button>
+      <button type="button" data-cost-mode="year" class="${month ? '' : 'on'}">Year</button>
+    </div>
+    <div class="cost-nav">
+      <button type="button" class="btn small ghost" data-cost-nav="-1" aria-label="Previous">‹</button>
+      <strong>${label}</strong>
+      <button type="button" class="btn small ghost" data-cost-nav="1" aria-label="Next"${atNow ? ' disabled' : ''}>›</button>
+    </div>
+    <div class="cost-out">
+      <button type="button" class="btn small" data-cost-do="csv">⬇ Excel</button>
+      <button type="button" class="btn small" data-cost-do="print">🖨 Print</button>
+    </div>
+  </div>`;
+
+  let body;
+  if (month) {
+    const list = costsIn(costKey(costs.y, costs.m));
+    const pm = costs.m === 0 ? [costs.y - 1, 11] : [costs.y, costs.m - 1];
+    const prev = costSum(costsIn(costKey(...pm)));
+    const total = costSum(list);
+    const diff = prev ? Math.round((total - prev) / prev * 100) : null;
+    body = `<div class="panel">
+      <div class="cost-total"><small>Spent in ${MONTHS[costs.m]}</small><b>${eur(total)}</b>
+        <span class="muted">${plural(list.length, 'cost')}${diff !== null ? ` · ${diff >= 0 ? '▲' : '▼'} ${Math.abs(diff)}% vs ${MONTHS[pm[1]]} (${eur(prev)})` : ''}</span></div>
+      ${costKindBars(list)}
+    </div>
+    <div class="panel"><h2>Costs <span class="badge grey">${list.length}</span></h2>
+      ${list.length ? list.map(costRowHTML).join('') : '<p class="muted">Nothing written for this month yet.</p>'}</div>`;
+  } else {
+    const list = costsIn(`${costs.y}-`);
+    const total = costSum(list);
+    const per = MONTHS.map((_, i) => costSum(costsIn(costKey(costs.y, i))));
+    const most = Math.max(1, ...per);
+    // average over the months since the first cost written this year (not the empty ones before)
+    const first = per.findIndex(n => n > 0);
+    const last = costs.y === now.getFullYear() ? now.getMonth() : 11;
+    const months = first < 0 ? 1 : Math.max(1, last - first + 1);
+    body = `<div class="panel">
+      <div class="cost-total"><small>Spent in ${costs.y}</small><b>${eur(total)}</b>
+        <span class="muted">${plural(list.length, 'cost')} · average ${eur(total / months)} a month</span></div>
+      <div class="ov-bars">${MONTHS.map((name, i) => `<button type="button" class="ov-bar" data-cost-month="${i}"${costs.y === now.getFullYear() && i > now.getMonth() ? ' disabled' : ''}><span>${name}</span>
+        <span class="ov-track"><span class="ov-fill seller" style="width:${Math.round(per[i] / most * 100)}%"></span></span><strong>${per[i] ? eur(per[i]) : '—'}</strong></button>`).join('')}</div>
+    </div>
+    <div class="panel"><h2>By kind</h2>${costKindBars(list) || '<p class="muted">Nothing written for this year yet.</p>'}</div>`;
+  }
+  view.innerHTML = form + controls + body;
+}
+
+function shownCosts() {
+  return costs.mode === 'month' ? costsIn(costKey(costs.y, costs.m)) : costsIn(`${costs.y}-`);
+}
+
+async function onCostsSubmit(ev) {
+  if (ev.target.id !== 'costForm') return;
+  ev.preventDefault();
+  const f = ev.target.elements;
+  const amount = Number(String(f.amount.value).replace(/[€\s]/g, '').replace(',', '.'));
+  if (!(amount >= 0) || !String(f.amount.value).trim()) return toast('Write the amount, e.g. 45.90', { error: true });
+  const row = { spent_on: f.spent_on.value, amount: Math.round(amount * 100) / 100, description: clean(f.description.value),
+    supplier: clean(f.supplier.value), category: f.category.value, note: clean(f.note.value) };
+  if (!row.spent_on || !row.description) return toast('Write the day and what it was.', { error: true });
+  const btn = ev.target.querySelector('[type=submit]');
+  btn.disabled = true;
+  const editing = costs.edit;
+  const { error } = editing
+    ? await sb.from('shed_costs').update(row).eq('id', editing.id)
+    : await sb.from('shed_costs').insert(row);
+  btn.disabled = false;
+  if (error) return toast(errorText(error), { error: true });
+  costs.edit = null;
+  // show the month the cost belongs to
+  const d = new Date(`${row.spent_on}T00:00`);
+  costs.y = d.getFullYear(); costs.m = d.getMonth();
+  await loadCosts();
+  toast(editing ? 'Cost saved' : `${eur(row.amount)} added — ${MONTHS[costs.m]} ${costs.y}`);
+}
+
+async function onCostsClick(ev) {
+  const t = ev.target;
+  const mode = t.closest('[data-cost-mode]');
+  if (mode) { costs.mode = mode.dataset.costMode; return renderCosts(); }
+  const nav = t.closest('[data-cost-nav]');
+  if (nav) {
+    const step = Number(nav.dataset.costNav);
+    if (costs.mode === 'year') costs.y += step;
+    else { const d = new Date(costs.y, costs.m + step, 1); costs.y = d.getFullYear(); costs.m = d.getMonth(); }
+    return renderCosts();
+  }
+  const mb = t.closest('[data-cost-month]');
+  if (mb) { costs.mode = 'month'; costs.m = Number(mb.dataset.costMonth); renderCosts(); return window.scrollTo(0, 0); }
+  const act = t.closest('[data-cost-do]');
+  if (!act) return;
+  const what = act.dataset.costDo;
+  if (what === 'cancel') { costs.edit = null; return renderCosts(); }
+  if (what === 'csv') {
+    const list = shownCosts();
+    const tag = costs.mode === 'month' ? costKey(costs.y, costs.m) : String(costs.y);
+    return downloadCsv(`valet_shed_costs_${tag}.csv`, [['Date', 'What', 'Supplier', 'Kind', 'Amount (€)', 'Note'],
+      ...[...list].reverse().map(c => [c.spent_on, c.description, c.supplier, kindOf(c.category)[1].replace(/^\S+\s/, ''), Number(c.amount).toFixed(2), c.note]),
+      ['', 'Total', '', '', costSum(list).toFixed(2), '']]);
+  }
+  if (what === 'print') {
+    const list = [...shownCosts()].reverse();
+    if (!list.length) return toast('Nothing to print for this period.');
+    const label = costs.mode === 'month' ? `${MONTHS[costs.m]} ${costs.y}` : String(costs.y);
+    return printDoc({
+      title: `Valet shed costs — ${label}`, summary: `${plural(list.length, 'cost')} · total ${eur(costSum(list))}`,
+      how: COST_KINDS.map(([k, l]) => [l.replace(/^\S+\s/, ''), costSum(list.filter(c => c.category === k))]).filter(r => r[1]).map(([l, n]) => `${l} ${eur(n)}`).join(' · '),
+      columns: ['Date', 'What', 'Supplier', 'Kind', 'Amount'],
+      rows: list.map(c => ({ cells: [
+        { html: esc(fmtDate(`${c.spent_on}T00:00`, false)) },
+        { html: `<strong>${esc(c.description)}</strong>${clean(c.note) ? `<br><small>${esc(c.note)}</small>` : ''}` },
+        { html: esc(c.supplier || '—') },
+        { html: esc(kindOf(c.category)[1].replace(/^\S+\s/, '')) },
+        { html: `<strong>${eur(c.amount)}</strong>` },
+      ] })),
+    });
+  }
+  const id = Number(t.closest('[data-cost-id]')?.dataset.costId);
+  const c = (costs.list ?? []).find(x => x.id === id);
+  if (!c) return;
+  if (what === 'edit') { costs.edit = c; renderCosts(); return window.scrollTo({ top: 0, behavior: 'smooth' }); }
+  if (what === 'delete') {
+    if (!confirmTap(act, 'Tap again')) return;
+    const { error } = await sb.from('shed_costs').delete().eq('id', id);
+    if (error) return toast(errorText(error), { error: true });
+    if (costs.edit?.id === id) costs.edit = null;
+    await loadCosts();
+    toast(`Deleted: ${c.description} (${eur(c.amount)})`);
+  }
+}
+
 function renderSupplies() {
   const view = $('#suppliesView');
   if (!S.suppliesReady) {
@@ -4863,6 +5093,11 @@ const HELP = [
   { id: 'loan', title: 'Loan cars (managers)', tabs: ['loan'], admin: true, body: `
     <p>Tap <b>Loan</b> on a stock car, enter the customer’s name, phone and the day it comes back. It moves to the <b>Loan</b> tab (red when overdue).</p>
     <p>When it’s back, tap <b>Returned</b> — the people set for loan alerts get a notification to get it ready again.</p>` },
+  { id: 'costs', title: 'Valet shed costs', tabs: [], only: () => canShedCosts(), body: `
+    <p>Tap the <b>€ button</b> at the top. Write each cost: the day, how much, what it was, the supplier and the kind (products, equipment, cloths…), and tap <b>Add cost</b>.</p>
+    <p><b>Month</b> shows that month’s costs, the total and how it splits by kind; <b>Year</b> shows each month as a bar — tap one to open it. Use ‹ › to go back.</p>
+    <p><b>Edit</b> fixes a cost; <b>✕</b> (tap twice) deletes it. <b>Excel</b> downloads what’s on screen; <b>Print</b> prints it.</p>
+    <p>Only the people given “Valet shed costs” on the Team screen can see this.</p>` },
   { id: 'supplies', title: 'Asking for supplies', tabs: [], body: `
     <p>Tap the <b>box icon</b> at the top, write what you need and how many, and tap <b>Add to list</b>.</p>
     <p>The sales team and the person who buys supplies get a notification straight away, and at 8am the buyer gets what’s still to buy.</p>
@@ -4893,8 +5128,8 @@ const HELP = [
 ];
 
 function openHelp() {
-  const topics = HELP.filter(h => (!h.admin || isAdmin()) && (!h.sales || salesManager()));
-  const first = S.view === 'supplies' ? 'supplies' : (topics.find(h => h.tabs.includes(S.tab))?.id ?? 'jobs');
+  const topics = HELP.filter(h => (!h.admin || isAdmin()) && (!h.sales || salesManager()) && (!h.only || h.only()));
+  const first = S.view === 'supplies' ? 'supplies' : S.view === 'costs' ? 'costs' : (topics.find(h => h.tabs.includes(S.tab))?.id ?? 'jobs');
   openSheet(`${sheetHead('How to use the app')}
     <div class="help">${topics.map(h => `<details ${h.id === first ? 'open' : ''}>
       <summary>${esc(h.title)}</summary><div class="help-body">${h.body}</div>
@@ -5145,6 +5380,10 @@ function wireUi() {
   $('#trainingBtn').addEventListener('click', openTraining);
   $('#suppliesBtn').insertAdjacentHTML('afterbegin', ICON.box);
   $('#suppliesBtn').addEventListener('click', () => setView('supplies'));
+  $('#costsBtn').innerHTML = ICON.euro;
+  $('#costsBtn').addEventListener('click', () => setView('costs'));
+  $('#costsView').addEventListener('submit', onCostsSubmit);
+  $('#costsView').addEventListener('click', onCostsClick);
   $('#suppliesView').addEventListener('submit', onSuppliesSubmit);
   $('#suppliesView').addEventListener('click', onSuppliesClick);
   $('#suppliesView').addEventListener('input', e => { if (e.target.name === 'supply_item') drawSupplyMatsHint(e.target.value); });
