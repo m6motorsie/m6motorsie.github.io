@@ -6,7 +6,7 @@ import { SUPABASE_URL, SUPABASE_ANON_KEY, LOGIN_DOMAIN, VAPID_PUBLIC_KEY } from 
 // ---------------------------------------------------------------------
 // Shown in the help sheet, so anyone can check their phone has the latest app.
 // Keep in step with the ?v= in index.html.
-const APP_VERSION = '169';
+const APP_VERSION = '170';
 const BUCKET = 'vehicle-photos';
 const PURGE_DAYS = 30;
 
@@ -3091,7 +3091,7 @@ function openPerson(id) {
     ${sw('data-flag="supply_alerts"', p.supply_alerts, '🛒 Supplies alerts', 'A notification when someone asks for supplies, and at 8am what’s still to buy. (The sales team gets the “someone asked” notification anyway.)')}` : ''}
 
     ${'shed_costs' in p ? `<div class="section-label">Valet shed costs</div>
-    ${sw('data-flag="shed_costs"', p.shed_costs, '💶 Valet shed costs', 'The € button at the top: what’s spent on the valet shed, by month and by year. Money — keep it to who needs it.')}` : ''}
+    ${sw('data-flag="shed_costs"', p.shed_costs, '💶 Valet shed costs', 'Writes the costs (the € button at the top): add, edit and delete. The sales team can see them without this.')}` : ''}
 
     ${'pay_full' in p ? `<div class="section-label">Pay</div>
     ${sw('data-flag="pay_full"', p.pay_full, '💶 Paid per Full Valet', 'Shows on the pay report. Leave off for someone who does a Full Valet now and then without being paid for it.')}` : ''}
@@ -4607,7 +4607,9 @@ function supplyRow(s) {
 // Valet shed costs (Bart, 056_*.sql): every euro spent on the shed,
 // by month and by year. Only profiles.shed_costs can read / write (RLS).
 // ---------------------------------------------------------------------
-const canShedCosts = () => !!S.me?.shed_costs;
+// Bart (Team switch) writes them; the sales team can see them too (057_*.sql)
+const canEditCosts = () => !!S.me?.shed_costs;
+const canShedCosts = () => canEditCosts() || canTestdrive();
 const COST_KINDS = [
   ['products', '🧴 Products & chemicals', '#2563eb'], ['equipment', '🔌 Equipment & tools', '#7c3aed'],
   ['cloths', '🧽 Cloths, pads & brushes', '#0891b2'], ['repairs', '🔧 Repairs & maintenance', '#f97316'],
@@ -4648,10 +4650,10 @@ function costRowHTML(c) {
       <div class="supply-meta">${esc(dayName(c.spent_on))}${clean(c.supplier) ? ` · ${esc(c.supplier)}` : ''} · ${label}</div>
       ${clean(c.note) ? `<div class="supply-note">${esc(c.note)}</div>` : ''}</div>
     <strong class="cost-amount">${eur(c.amount)}</strong>
-    <div class="supply-actions">
+    ${canEditCosts() ? `<div class="supply-actions">
       <button type="button" class="btn small ghost" data-cost-do="edit">Edit</button>
       <button type="button" class="btn small ghost danger" data-cost-do="delete" aria-label="Delete this cost">✕</button>
-    </div>
+    </div>` : ''}
   </div>`;
 }
 
@@ -4663,7 +4665,7 @@ function renderCosts() {
   }
   const e = costs.edit;
   const past = f => [...new Set((costs.list ?? []).map(c => clean(c[f])).filter(Boolean))].sort();
-  const form = `<form class="panel form" id="costForm" autocomplete="off">
+  const form = !canEditCosts() ? '' : `<form class="panel form" id="costForm" autocomplete="off">
     <h2>${e ? 'Edit cost' : 'Add a cost'}</h2>
     <div class="grid2">
       <label>Day<input type="date" name="spent_on" value="${esc(e?.spent_on ?? inputDate(new Date()))}" required></label>
@@ -4744,7 +4746,7 @@ function shownCosts() {
 }
 
 async function onCostsSubmit(ev) {
-  if (ev.target.id !== 'costForm') return;
+  if (ev.target.id !== 'costForm' || !canEditCosts()) return;
   ev.preventDefault();
   const f = ev.target.elements;
   const amount = Number(String(f.amount.value).replace(/[€\s]/g, '').replace(',', '.'));
@@ -4812,6 +4814,7 @@ async function onCostsClick(ev) {
   const id = Number(t.closest('[data-cost-id]')?.dataset.costId);
   const c = (costs.list ?? []).find(x => x.id === id);
   if (!c) return;
+  if (!canEditCosts()) return;
   if (what === 'edit') { costs.edit = c; renderCosts(); return window.scrollTo({ top: 0, behavior: 'smooth' }); }
   if (what === 'delete') {
     if (!confirmTap(act, 'Tap again')) return;
@@ -5097,7 +5100,7 @@ const HELP = [
     <p>Tap the <b>€ button</b> at the top. Write each cost: the day, how much, what it was, the supplier and the kind (products, equipment, cloths…), and tap <b>Add cost</b>.</p>
     <p><b>Month</b> shows that month’s costs, the total and how it splits by kind; <b>Year</b> shows each month as a bar — tap one to open it. Use ‹ › to go back.</p>
     <p><b>Edit</b> fixes a cost; <b>✕</b> (tap twice) deletes it. <b>Excel</b> downloads what’s on screen; <b>Print</b> prints it.</p>
-    <p>Only the people given “Valet shed costs” on the Team screen can see this.</p>` },
+    <p>The people given “Valet shed costs” on the Team screen write the costs; the sales team can see them.</p>` },
   { id: 'supplies', title: 'Asking for supplies', tabs: [], body: `
     <p>Tap the <b>box icon</b> at the top, write what you need and how many, and tap <b>Add to list</b>.</p>
     <p>The sales team and the person who buys supplies get a notification straight away, and at 8am the buyer gets what’s still to buy.</p>
