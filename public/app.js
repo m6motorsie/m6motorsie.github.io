@@ -6,7 +6,7 @@ import { SUPABASE_URL, SUPABASE_ANON_KEY, LOGIN_DOMAIN, VAPID_PUBLIC_KEY } from 
 // ---------------------------------------------------------------------
 // Shown in the help sheet, so anyone can check their phone has the latest app.
 // Keep in step with the ?v= in index.html.
-const APP_VERSION = '171';
+const APP_VERSION = '172';
 const BUCKET = 'vehicle-photos';
 const PURGE_DAYS = 30;
 
@@ -869,18 +869,20 @@ function jobStatusHTML(v) {
 }
 
 // About the jobs this person has no button for: who is working on one right
-// now (so you can see who has the car), then a quiet count, e.g.
-// "◐ Lucas — Polish / Compound" / "Other jobs: 1 done · 2 to do"
+// now (so you can see who has the car), then which are done / still to do, e.g.
+// "◐ Lucas — Polish / Compound" / "Other jobs: ✓ Full Valet · ○ First Clean / Tar Remove"
+// (named, not counted, since v172: Andrej needs to see if the Full Valet is done)
 function otherJobsHTML(v) {
   const hidden = SERVICES.map(s => s.key).filter(k => !myServiceKeys().includes(k)
     && (v.services.includes(k) || v[`${k}_state`] !== 'pending'));
   if (!hidden.length) return '';
   const doing = hidden.filter(k => v[`${k}_state`] === 'doing')
     .map(k => `<div class="other-doing"><span class="ring half"></span> <strong>${esc(nameOf(v[`${k}_by`]))}</strong> — ${esc(SERVICE[k].label)}</div>`);
-  const count = st => hidden.filter(k => v[`${k}_state`] === st).length;
-  const parts = [[count('done'), 'done'], [count('pending'), 'to do']].filter(([n]) => n).map(([n, w]) => `${n} ${w}`);
+  const named = st => hidden.filter(k => v[`${k}_state`] === st)
+    .map(k => `<span class="oj ${st}">${st === 'done' ? '✓' : '○'} ${esc(SERVICE[k].label)}</span>`);
+  const parts = [...named('done'), ...named('pending')];
   const label = myServiceKeys().length ? 'Other jobs' : 'Jobs';
-  return doing.join('') + (parts.length ? `<div class="other-jobs">${label}: ${esc(parts.join(' · '))}</div>` : '');
+  return doing.join('') + (parts.length ? `<div class="other-jobs">${label}: ${parts.join(' · ')}</div>` : '');
 }
 
 // A service this car wasn't asked for (and nobody has touched): shown faded

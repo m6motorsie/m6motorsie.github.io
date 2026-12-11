@@ -1000,3 +1000,7 @@ button.chip.drive:active { transform: scale(.97); }
 .cost-bars .ov-bar strong small { font-weight: 600; margin-left: 4px; }
 .cost-row { align-items: center; }
 .cost-amount { font-variant-numeric: tabular-nums; white-space: nowrap; margin-left: auto; padding: 0 6px; }
+
+/* Other jobs named (v172): done green, to do plain */
+.other-jobs .oj.done { color: #16a34a; font-weight: 600; }
+@media (prefers-color-scheme: dark) { .other-jobs .oj.done { color: #4ade80; } }
