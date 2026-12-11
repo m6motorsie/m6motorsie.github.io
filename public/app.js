@@ -6,7 +6,7 @@ import { SUPABASE_URL, SUPABASE_ANON_KEY, LOGIN_DOMAIN, VAPID_PUBLIC_KEY } from 
 // ---------------------------------------------------------------------
 // Shown in the help sheet, so anyone can check their phone has the latest app.
 // Keep in step with the ?v= in index.html.
-const APP_VERSION = '170';
+const APP_VERSION = '171';
 const BUCKET = 'vehicle-photos';
 const PURGE_DAYS = 30;
 
@@ -1553,7 +1553,7 @@ function cardHTML(v) {
   if (sold) {
     chips.push(v.stock_status === 'due_in' ? '<span class="chip warn">Due in</span>' : '<span class="chip">On site</span>');
   }
-  if (sold && v.ready_state === 'done') chips.push(`<span class="chip ok ready">✓ READY TO GO</span>`);
+  // (Ready to go: the green bar further down says it, with who and when — no chip, v171)
   chips.push(...queueJobChips(v));  // polish / smart repair: suggested, under way, done
   if (v.status !== 'delivered' && v.services.length && v.done_at && v.ready_state !== 'done') {
     if (sold) {

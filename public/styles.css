@@ -318,7 +318,6 @@ main .tabs, main .toolbar { max-width: 900px; margin-left: auto; margin-right: a
 .ready-bar .ring { width: 14px; height: 14px; border-radius: 50%; border: 2px solid currentColor; background: linear-gradient(90deg, currentColor 50%, transparent 50%); flex: none; }
 .ready-bar.doing { background: var(--doing-bg); color: var(--doing-fg); border-color: var(--doing-bd); }
 .ready-bar.done { background: var(--done-bg); color: var(--done-fg); border-color: var(--done-bd); font-weight: 600; }
-.chip.ready { font-weight: 700; }
 /* Red "due today" number on the Sold tab */
 .tabs .count.today { background: var(--urgent); color: #fff; margin-left: 3px; font-weight: 700; }
 @media (max-width: 640px) { .tabs .count.today { display: inline-block; margin: 3px 0 0 2px; } .tabs button[data-tab=sold] .count:not(.today), .tabs button[data-tab=stock] .count:not(.today) { display: inline-block; } }
