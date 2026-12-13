@@ -42,7 +42,7 @@
 * { box-sizing: border-box; }
 html, body { margin: 0; }
 /* A work app on phones: no accidental double-tap / pinch zoom, no sideways drift */
-html { touch-action: manipulation; -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+html { touch-action: manipulation; -webkit-text-size-adjust: 100%; text-size-adjust: 100%; overflow-x: hidden; }
 body {
   overflow-x: clip;
   background: var(--bg);
@@ -1057,3 +1057,19 @@ button.chip.drive:active { transform: scale(.97); }
 /* who put the car on the Polish / Smart repair list (v178) */
 .job-asked { display: block; font-size: .8rem; color: var(--muted, #888); margin-top: 2px; }
 .job-asked b { color: inherit; font-weight: 700; }
+
+/* v179: the top-bar icons never make the page wider than the phone (that let the
+   whole page slide sideways while swiping between tabs): they scroll inside the bar */
+.top-icons {
+  display: flex; align-items: center; gap: inherit; flex: 0 1 auto; min-width: 0;
+  overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none;
+}
+.top-icons::-webkit-scrollbar { display: none; }
+.top-icons > * { flex: none; }
+.topbar > * { flex-shrink: 0; }
+.topbar > .brand, .topbar > .top-icons { flex-shrink: 1; }
+/* an empty or short tab can still be swiped anywhere below the tabs */
+.list-viewport { min-height: calc(100vh - 170px); }
+.top-icons.more-right { -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 22px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 22px), transparent); }
+.top-icons.more-left { -webkit-mask-image: linear-gradient(to left, #000 calc(100% - 22px), transparent); mask-image: linear-gradient(to left, #000 calc(100% - 22px), transparent); }
+.top-icons.more-left.more-right { -webkit-mask-image: linear-gradient(to right, transparent, #000 22px, #000 calc(100% - 22px), transparent); mask-image: linear-gradient(to right, transparent, #000 22px, #000 calc(100% - 22px), transparent); }

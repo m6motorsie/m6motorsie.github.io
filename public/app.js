@@ -6,7 +6,7 @@ import { SUPABASE_URL, SUPABASE_ANON_KEY, LOGIN_DOMAIN, VAPID_PUBLIC_KEY } from 
 // ---------------------------------------------------------------------
 // Shown in the help sheet, so anyone can check their phone has the latest app.
 // Keep in step with the ?v= in index.html.
-const APP_VERSION = '178';
+const APP_VERSION = '179';
 const BUCKET = 'vehicle-photos';
 const PURGE_DAYS = 30;
 
@@ -5815,6 +5815,16 @@ function wireUi() {
   $('#suppliesBtn').insertAdjacentHTML('afterbegin', ICON.box);
   $('#suppliesBtn').addEventListener('click', () => setView('supplies'));
   $('#costsBtn').innerHTML = ICON.euro;
+  // Top-bar icons scroll sideways on small phones: fade the edge that has more icons
+  const icons = $('.top-icons');
+  const iconEdges = () => {
+    icons.classList.toggle('more-right', icons.scrollLeft + icons.clientWidth < icons.scrollWidth - 2);
+    icons.classList.toggle('more-left', icons.scrollLeft > 2);
+  };
+  icons.addEventListener('scroll', iconEdges, { passive: true });
+  addEventListener('resize', iconEdges);
+  new MutationObserver(iconEdges).observe(icons, { subtree: true, attributes: true, attributeFilter: ['hidden'] });
+  setTimeout(iconEdges, 0);
   $('#costsBtn').addEventListener('click', () => setView('costs'));
   $('#costsView').addEventListener('submit', onCostsSubmit);
   $('#costsView').addEventListener('click', onCostsClick);
