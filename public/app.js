@@ -6,7 +6,7 @@ import { SUPABASE_URL, SUPABASE_ANON_KEY, LOGIN_DOMAIN, VAPID_PUBLIC_KEY } from 
 // ---------------------------------------------------------------------
 // Shown in the help sheet, so anyone can check their phone has the latest app.
 // Keep in step with the ?v= in index.html.
-const APP_VERSION = '173';
+const APP_VERSION = '174';
 const BUCKET = 'vehicle-photos';
 const PURGE_DAYS = 30;
 
@@ -48,6 +48,7 @@ const TAB_TITLE = { viewing: 'Viewings', refresh: 'Refresh', stock: 'Stock', in_
 const ICON = {
   back: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>',
   team: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.8-3.5 3.4-5.5 6.5-5.5s5.7 2 6.5 5.5"/><circle cx="17" cy="9" r="2.8"/><path d="M16.5 14.6c2.6.2 4.4 2 5 4.9"/></svg>',
+  doe: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 4V3h6v1"/><path d="m9 13 2 2 4-4"/></svg>',
   euro: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 7.5A6.5 6.5 0 1 0 18 16.5"/><path d="M4 10h9M4 14h9"/></svg>',
   box: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 8l-9-5-9 5 9 5 9-5z"/><path d="M3 8v8l9 5 9-5V8"/><path d="M12 13v8"/></svg>',
   help: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9.1 9a3 3 0 0 1 5.8 1c0 2-3 2.6-3 4.5"/><circle cx="12" cy="18" r=".6" fill="currentColor"/></svg>',
@@ -299,7 +300,7 @@ async function loadAll() {
   S.me = S.profiles.get(S.session.user.id) ?? null;
   S.vehicles = new Map(v.data.map(x => [x.id, withJobs(x)]));
   S.syncedAt = syncMark();
-  await Promise.all([refreshPhotoUrls(), loadSupplies(), loadMats(), loadMyMonth(), loadIssues(), loadWorkLog(), loadTrades().then(refreshPhotoUrls)]);
+  await Promise.all([refreshPhotoUrls(), loadSupplies(), loadMats(), loadMyMonth(), loadIssues(), loadWorkLog(), loadTrades().then(refreshPhotoUrls), loadDoe()]);
 }
 
 // Trade cars (managers + sales only; others get nothing back). Finished ones
@@ -697,14 +698,16 @@ function setView(view) {
   $('#suppliesView').hidden = view !== 'supplies';
   $('#overviewView').hidden = view !== 'overview';
   $('#costsView').hidden = view !== 'costs';
+  $('#doeView').hidden = view !== 'doe';
   $('#backBtn').hidden = view === 'main';
-  $('#viewTitle').textContent = { main: 'Dealer system', team: 'Team', report: 'Pay report', supplies: 'Supplies', overview: 'Overview', costs: 'Valet shed costs' }[view];
+  $('#viewTitle').textContent = { main: 'Dealer system', team: 'Team', report: 'Pay report', supplies: 'Supplies', overview: 'Overview', costs: 'Valet shed costs', doe: 'DOE / NCT' }[view];
   window.scrollTo(0, 0);
   if (view === 'overview') { renderOverview(); loadOverviewData(true); }
   if (view === 'team') renderTeam();
   if (view === 'report') renderReport();
   if (view === 'supplies') renderSupplies();
   if (view === 'costs') { renderCosts(); loadCosts(); }
+  if (view === 'doe') { renderDoe(); loadDoe(); }
 }
 
 // The sales managers (Alan, Eanna, Derek: Sales switch) get the sales side —
@@ -712,14 +715,21 @@ function setView(view) {
 // tabs too. Bart (admin, no Sales) doesn't.
 const salesManager = () => isAdmin() && canTestdrive();
 const seesSalesSide = () => salesManager() || canManageTeam();
+// Overview: the sales managers + anyone given the switch (Bart, 058_*.sql)
+const seesOverview = () => salesManager() || !!S.me?.see_overview;
+// Delivered button: the sales team + anyone given the switch (Bart, 058_*.sql; also in the DB)
+const canDeliver = () => canTestdrive() || !!S.me?.can_deliver;
 
 function renderAll() {
   document.body.classList.toggle('is-admin', isAdmin());
   // Training videos: the valet team (a cleaning job ticked), the sold-cars person and the system admin
   $('#trainingBtn').hidden = !(canManageTeam() || canReady() || CLEANING.some(s => (S.me?.services ?? []).includes(s.key)));
-  // Overview: the sales managers only (Alan, Eanna, Derek)
-  $('#overviewBtn').hidden = !salesManager();
-  if (S.view === 'overview' && !salesManager()) setView('main');
+  // Overview: the sales managers (Alan, Eanna, Derek) + the Overview switch (Bart)
+  $('#overviewBtn').hidden = !seesOverview();
+  if (S.view === 'overview' && !seesOverview()) setView('main');
+  // DOE / NCT bookings: only people given the switch (Bart) — 058_*.sql
+  $('#doeBtn').hidden = !canDoe();
+  if (S.view === 'doe' && !canDoe()) setView('main');
   $('#teamBtn').hidden = !canManageTeam();
   // Valet shed costs: only people given the switch on the Team screen (Bart) — 056_*.sql
   $('#costsBtn').hidden = !canShedCosts();
@@ -1613,6 +1623,7 @@ function cardHTML(v) {
   if (yardToDo(v)) chips.push(`<span class="chip viewing">🧽 ${v.yard_state === 'doing' ? `REFRESHING · ${esc(nameOf(v.yard_by))}` : 'REFRESH'}</span>`);
   // 30+ days in stock without a drive: only the sales team, who take it out (054_*.sql)
   if (canTestdrive() && needsDrive(v)) chips.push(`<button type="button" class="chip drive" data-act="drive" title="Tap when you’ve taken it for a drive">🚗 ${esc(driveText(v))} — take it for a drive <span class="chip-go">Driven? ›</span></button>`);
+  if (canDoe()) for (const x of doeFor(v)) chips.push(`<span class="chip doe${doeLate(x) ? ' late' : ''}">🛂 ${DOE_KINDS[x.kind]} · ${esc(doeWhen(x))}</span>`);
   if (inDent(v)) chips.push(`<span class="chip hold">DENT${v.dent_date ? ` · ${esc(dayName(v.dent_date))}` : ''}</span>`);
   if (sold && tab !== 'sold') chips.push('<span class="chip sold">SOLD</span>');
   if (!sold && v.status === 'stock' && v.stock_status === 'due_in') chips.push('<span class="chip warn">Due in</span>');
@@ -1659,7 +1670,7 @@ function cardHTML(v) {
     tab === 'bodyshop' ? detailRow('Since', v.body_since && fmtDate(v.body_since)) : '',
     v.services.includes('bodykit') ? detailRow('Body kit', v.bodykit_note || 'Requested') : '',
     sold ? detailRow('Salesperson', v.seller) : '',
-    v.status !== 'delivered' ? detailRow('VRT / NCT', v.vrt_nct) : '',
+    v.status !== 'delivered' ? detailRow('DOE / NCT', v.vrt_nct) : '',
     sold ? detailRow('Mechanical', v.mechanical_notes) : '',
   ].join('');
 
@@ -1677,7 +1688,7 @@ function cardHTML(v) {
   else if (tab === 'loan') actions = (isAdmin() ? b('loan', 'Loan details', 'ghost loan-btn') + b('release', `${ICON.check} Returned`, 'accent') : '');
   else if (sold) {
     // The sales team hands the car over: going out today / overdue, or ready to go (036_*.sql)
-    const deliver = canTestdrive() && (dueToday(v) || v.ready_state === 'done')
+    const deliver = canDeliver() && (dueToday(v) || v.ready_state === 'done')
       ? b('deliver', `${ICON.check} Delivered`, 'accent') : '';
     actions = body + dent + (soldPersonOnly() ? '' : readyButtons(v)) + deliver;
   }
@@ -1705,6 +1716,8 @@ function cardHTML(v) {
     const [first, last] = queueJobButtons(v, b);
     actions = first + actions + last;
   }
+  // DOE / NCT bookings (Bart): book this car
+  if (canDoe() && doe.ready && v.status !== 'delivered') actions += b('doe', '🛂 DOE / NCT', 'ghost doe-btn');
   // Anyone on staff can note a problem (wheels, missing part…)
   if (S.workLogReady && worksOnCars() && v.status !== 'delivered') actions = b('worklog', '🔧 Log', 'ghost log-btn') + actions;
   // (a mechanic doesn't add issues — the valet team maps them — but opens them to see / fix)
@@ -1923,7 +1936,7 @@ function printSoldList() {
     const g = deliveryGroup(v);
     if (g.key !== current) { current = g.key; rows.push({ group: g.title }); }
     const notes = [clean(v.notes), clean(v.mechanical_notes) && `Mechanical: ${clean(v.mechanical_notes)}`,
-      clean(v.vrt_nct) && `VRT/NCT: ${clean(v.vrt_nct)}`,
+      clean(v.vrt_nct) && `DOE/NCT: ${clean(v.vrt_nct)}`,
       v.services.includes('bodykit') && `Body kit: ${clean(v.bodykit_note) || 'requested'}`, inDent(v) && `Dent: ${clean(v.dent_notes) || 'on the dent list'}`,
       ...openIssues(v).map(i => `Issue: ${issueText(i)}`)]
       .filter(Boolean).map(esc).join('<br>');
@@ -2059,10 +2072,11 @@ async function onListClick(e) {
   if (act === 'ready') return cycleReady(v, btn);
   if (act === 'unready') return cycleReady(v, btn, 'pending');
   if (act === 'deliver') {
-    if (!canTestdrive()) return;
+    if (!canDeliver()) return;
     if (!v.done_at && !confirmTap(btn, 'Not finished — tap again')) return;
     return setStatus(v, 'delivered', { undo: true });
   }
+  if (act === 'doe') return canDoe() && openDoeFor(v);
   if (act === 'reopen') return setStatus(v, 'stock');  // back in Stock (to be sold again)
   if (act === 'yardask') return canAskYard() && openYardForm([v]);
   if (act === 'yard' || act === 'yardcancel' || act === 'yardundo' || act === 'yardoff') return setYard(v, act, btn);
@@ -2828,7 +2842,7 @@ function openVehicleForm({ vehicle = null, convert = false } = {}) {
     <div class="swatches" id="swatches">${COLOURS.map(([n, h]) => `<button type="button" class="swatch" data-colour="${n}"><span class="dot" style="background:${h}"></span>${n}</button>`).join('')}</div>
     ${batteryReady() ? `<div class="section-label">Engine</div>
     <div class="pills" id="ptPills">${POWERTRAINS.map(([k, label]) => `<label class="pill"><input type="radio" name="powertrain" value="${k}" ${(PLUG_IN.includes(v.powertrain) ? v.powertrain : '') === k ? 'checked' : ''}><span>${k ? '🔋 ' : ''}${label}</span></label>`).join('')}</div>` : ''}
-    <label>VRT / NCT<input name="vrt_nct" value="${esc(v.vrt_nct)}" placeholder="e.g. done, VRT pending, 12 Oct"></label>
+    <label>DOE / NCT<input name="vrt_nct" value="${esc(v.vrt_nct)}" placeholder="e.g. done, DOE pending, 12 Oct"></label>
     <fieldset><legend>Services needed${isNew ? ' — pick at least one' : ''}</legend><div class="pills" id="svcPills">
       <label class="pill all"><input type="checkbox" id="svcAll" ${CLEANING.every(s => services.includes(s.key)) ? 'checked' : ''}><span>All</span></label>
       ${SERVICES.map(svcPill).join('')}
@@ -3120,6 +3134,9 @@ function personTags(p) {
   if (p.issue_alerts) tags.push('<span class="tag alerts">🔔 Issues</span>');
   if (p.supply_alerts) tags.push('<span class="tag alerts">🛒 Supplies</span>');
   if (p.shed_costs) tags.push('<span class="tag">💶 Shed costs</span>');
+  if (p.doe_nct) tags.push('<span class="tag">🛂 DOE / NCT</span>');
+  if (p.can_deliver && !p.can_testdrive) tags.push('<span class="tag sold">✓ Delivered</span>');
+  if (p.see_overview) tags.push('<span class="tag">📊 Overview</span>');
   if (p.pay_full) tags.push('<span class="tag job">💶 Paid per Full Valet</span>');
   if (p.show_count) tags.push('<span class="tag">🏁 Counter</span>');
   if (!jobs.length && !p.handles_sold) tags.push('<span class="tag muted">Overview only</span>');
@@ -3193,6 +3210,11 @@ function openPerson(id) {
 
     ${'shed_costs' in p ? `<div class="section-label">Valet shed costs</div>
     ${sw('data-flag="shed_costs"', p.shed_costs, '💶 Valet shed costs', 'Writes the costs (the € button at the top): add, edit and delete. The sales team can see them without this.')}` : ''}
+
+    ${'doe_nct' in p ? `<div class="section-label">Manager extras</div>
+    ${sw('data-flag="doe_nct"', p.doe_nct, '🛂 DOE / NCT list', 'Books cars for their DOE / NCT (day and time) and keeps the list — the clipboard button at the top. Nobody else sees it.')}
+    ${sw('data-flag="can_deliver"', p.can_deliver, '✓ Delivered button', 'Marks sold cars delivered (going out today, overdue or ready to go). The sales team has it anyway.')}
+    ${sw('data-flag="see_overview"', p.see_overview, '📊 Overview', 'The four-squares Overview screen. The sales managers have it anyway.')}` : ''}
 
     ${'pay_full' in p ? `<div class="section-label">Pay</div>
     ${sw('data-flag="pay_full"', p.pay_full, '💶 Paid per Full Valet', 'Shows on the pay report. Leave off for someone who does a Full Valet now and then without being paid for it.')}` : ''}
@@ -4927,6 +4949,187 @@ async function onCostsClick(ev) {
   }
 }
 
+// ---------------------------------------------------------------------
+// DOE / NCT bookings (Bart, 058_*.sql): which car goes for its DOE or NCT,
+// on what day and time, and who booked it. Only profiles.doe_nct can read /
+// write (RLS). Plate and car are copied in, so a line outlives the car.
+// ---------------------------------------------------------------------
+const canDoe = () => !!S.me?.doe_nct;
+const DOE_KINDS = { doe: 'DOE', nct: 'NCT' };
+const doe = { list: null, ready: true, edit: null, car: null };
+const doeDay = x => inputDate(new Date(x.due_at));
+const doeTime = x => new Date(x.due_at).toLocaleTimeString('en-IE', { hour: '2-digit', minute: '2-digit' });
+const doeWhen = x => `${dayName(doeDay(x))} · ${doeTime(x)}`;
+const doeLate = x => !x.done_at && dayDiff(doeDay(x)) < 0;
+const doeFor = v => (doe.list ?? []).filter(x => !x.done_at && x.vehicle_id === v.id);
+const doeCarOf = plate => [...S.vehicles.values()].find(v => v.status !== 'delivered'
+  && [v.reg_ie, v.reg_imp].some(r => clean(r) && norm(r) === norm(plate))) ?? null;
+const doeCarText = v => [carName(v), clean(v.color)].filter(Boolean).join(' · ');
+
+async function loadDoe() {
+  if (!canDoe()) { doe.list = null; return; }
+  const since = new Date(Date.now() - 60 * 864e5).toISOString();
+  const { data, error } = await sb.from('doe_nct').select('*')
+    .or(`done_at.is.null,done_at.gte.${since}`).order('due_at');
+  doe.ready = !error;
+  doe.list = data ?? [];
+  if (S.view === 'doe') renderDoe();
+}
+
+function openDoeFor(v) {
+  doe.edit = null;
+  doe.car = v;
+  setView('doe');
+  setTimeout(() => $('#doeForm [name=day]')?.focus(), 50);
+}
+
+function doeRowHTML(x) {
+  const v = x.vehicle_id ? S.vehicles.get(x.vehicle_id) : null;
+  const done = !!x.done_at;
+  const meta = [`🕘 ${esc(doeWhen(x))}`, `booked by <b>${esc(nameOf(x.booked_by))}</b> (${esc(fmtDate(x.booked_at, false))})`,
+    done && `✓ done ${esc(fmtDate(x.done_at, false))} by ${esc(nameOf(x.done_by))}`].filter(Boolean).join(' · ');
+  const buttons = done
+    ? `<button type="button" class="btn small ghost" data-doe-do="undo">↺ Undo</button>
+       <button type="button" class="btn small ghost danger" data-doe-do="delete" aria-label="Delete this booking">✕</button>`
+    : `<button type="button" class="btn small ghost" data-doe-do="edit">Edit</button>
+       <button type="button" class="btn small ghost danger" data-doe-do="delete" aria-label="Delete this booking">✕</button>
+       <button type="button" class="btn small accent" data-doe-do="done">${ICON.check} Done</button>`;
+  return `<div class="supply-row doe-row${doeLate(x) ? ' late' : ''}${done ? ' done' : ''}" data-doe-id="${x.id}">
+    <div class="supply-main">
+      <div class="doe-head"><span class="chip doe">${DOE_KINDS[x.kind]}</span>${v ? plateHTML(v) : `<span class="plate"><span class="reg">${esc(x.plate)}</span></span>`}</div>
+      <strong>${esc(x.car || (v ? doeCarText(v) : ''))}</strong>
+      <div class="supply-meta">${meta}</div>
+      ${clean(x.note) ? `<div class="supply-note">${esc(x.note)}</div>` : ''}
+    </div>
+    <div class="supply-actions">${buttons}</div>
+  </div>`;
+}
+
+function renderDoe() {
+  const view = $('#doeView');
+  if (!doe.ready) {
+    view.innerHTML = '<div class="panel"><p class="muted">The DOE / NCT list isn’t set up yet (run 058_doe_nct_and_bart.sql in Supabase).</p></div>';
+    return;
+  }
+  const e = doe.edit;
+  const c = doe.car;
+  const live = [...S.vehicles.values()].filter(v => v.status !== 'delivered');
+  const plates = live.flatMap(v => [v.reg_ie, v.reg_imp].map(clean).filter(Boolean).map(p => [p, doeCarText(v)]));
+  const val = (f, fallback = '') => esc(e ? e[f] ?? '' : fallback);
+  const form = `<form class="panel form" id="doeForm" autocomplete="off">
+    <h2>${e ? 'Edit booking' : 'Book a DOE / NCT'}</h2>
+    <div class="grid2">
+      <label>DOE or NCT?<select name="kind">${Object.entries(DOE_KINDS).map(([k, l]) => `<option value="${k}"${(e?.kind ?? 'doe') === k ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
+      <label>Plate<input name="plate" list="doePlates" placeholder="Type the plate" value="${val('plate', c ? clean(c.reg_ie) || clean(c.reg_imp) : '')}" required></label>
+    </div>
+    <datalist id="doePlates">${plates.map(([p, car]) => `<option value="${esc(p)}">${esc(car)}</option>`).join('')}</datalist>
+    <label>Car<input name="car" placeholder="e.g. Toyota Yaris · White" value="${val('car', c ? doeCarText(c) : '')}"></label>
+    <div class="grid2">
+      <label>Day<input type="date" name="day" value="${e ? esc(doeDay(e)) : ''}" required></label>
+      <label>Time<input type="time" name="time" value="${e ? esc(doeTime(e)) : ''}" required></label>
+    </div>
+    <label>Note (optional)<input name="note" placeholder="test centre, booking ref…" value="${val('note')}"></label>
+    <div class="sheet-actions" style="position:static">
+      ${e || c ? '<button type="button" class="btn ghost" data-doe-do="cancel">Cancel</button>' : ''}
+      <button type="submit" class="btn primary">${e ? 'Save' : `${ICON.plus} Book it`}</button>
+    </div>
+  </form>`;
+  if (!doe.list) { view.innerHTML = form + '<div class="panel"><p class="muted">Loading…</p></div>'; return; }
+
+  const open = doe.list.filter(x => !x.done_at);
+  const late = open.filter(doeLate);
+  const coming = open.filter(x => !doeLate(x));
+  const done = doe.list.filter(x => x.done_at).sort((a, b) => new Date(b.done_at) - new Date(a.done_at));
+  const days = [...new Set(coming.map(doeDay))];
+  const label = d => { const n = dayName(d); return n === plainDay(d) ? n : `${n} · ${plainDay(d)}`; };
+  view.innerHTML = form + `
+    <div class="report-actions no-print"><button type="button" class="btn" data-doe-do="print">🖨 Print the list</button></div>
+    ${late.length ? `<div class="panel doe-late"><h2>Past day — not marked done <span class="badge">${late.length}</span></h2>${late.map(doeRowHTML).join('')}</div>` : ''}
+    <div class="panel"><h2>Coming up <span class="badge grey">${coming.length}</span></h2>
+      ${days.length ? days.map(d => `<div class="section-label">${esc(label(d))}</div>${coming.filter(x => doeDay(x) === d).map(doeRowHTML).join('')}`).join('')
+        : '<p class="muted">Nothing booked. Book one above, or tap 🛂 DOE / NCT on a car.</p>'}</div>
+    ${done.length ? `<details class="panel doe-done"><summary><h2>Done — last 60 days <span class="badge grey">${done.length}</span></h2></summary>${done.map(doeRowHTML).join('')}</details>` : ''}`;
+}
+
+async function onDoeSubmit(ev) {
+  if (ev.target.id !== 'doeForm' || !canDoe()) return;
+  ev.preventDefault();
+  const f = ev.target.elements;
+  const plate = clean(f.plate.value).toUpperCase();
+  if (!plate || !f.day.value || !f.time.value) return toast('Write the plate, the day and the time.', { error: true });
+  const v = doeCarOf(plate);
+  const row = { kind: f.kind.value, plate, car: clean(f.car.value) || (v ? doeCarText(v) : ''), vehicle_id: v?.id ?? null,
+    due_at: new Date(`${f.day.value}T${f.time.value}`).toISOString(), note: clean(f.note.value) };
+  const btn = ev.target.querySelector('[type=submit]');
+  btn.disabled = true;
+  const editing = doe.edit;
+  const { error } = editing
+    ? await sb.from('doe_nct').update(row).eq('id', editing.id)
+    : await sb.from('doe_nct').insert(row);
+  btn.disabled = false;
+  if (error) return toast(errorText(error), { error: true });
+  doe.edit = null; doe.car = null;
+  await loadDoe();
+  renderList();
+  toast(`${DOE_KINDS[row.kind]} ${editing ? 'saved' : 'booked'}: ${plate} — ${dayName(f.day.value)} ${f.time.value}`);
+}
+
+async function onDoeClick(ev) {
+  const t = ev.target;
+  // the car fills in when a known plate is picked
+  if (t.name === 'plate') return;
+  const act = t.closest('[data-doe-do]');
+  if (!act) return;
+  const what = act.dataset.doeDo;
+  if (what === 'cancel') { doe.edit = null; doe.car = null; return renderDoe(); }
+  if (what === 'print') {
+    const list = (doe.list ?? []).filter(x => !x.done_at);
+    if (!list.length) return toast('Nothing booked to print.');
+    return printDoc({
+      title: 'DOE / NCT bookings', summary: `${plural(list.length, 'booking')} · printed ${fmtDate(new Date())}`,
+      columns: ['Day', 'Time', 'Type', 'Plate', 'Car', 'Booked by'],
+      rows: list.map(x => ({ cells: [
+        { html: `<strong>${esc(plainDay(doeDay(x)))}</strong>${doeLate(x) ? '<br><small>NOT DONE</small>' : ''}` },
+        { html: esc(doeTime(x)) },
+        { html: `<strong>${DOE_KINDS[x.kind]}</strong>` },
+        { html: `<strong>${esc(x.plate)}</strong>` },
+        { html: `${esc(x.car)}${clean(x.note) ? `<br><small>${esc(x.note)}</small>` : ''}` },
+        { html: esc(nameOf(x.booked_by)) },
+      ] })),
+    });
+  }
+  const id = Number(t.closest('[data-doe-id]')?.dataset.doeId);
+  const x = (doe.list ?? []).find(r => r.id === id);
+  if (!x || !canDoe()) return;
+  if (what === 'edit') { doe.edit = x; doe.car = null; renderDoe(); return window.scrollTo({ top: 0, behavior: 'smooth' }); }
+  const save = async (patch, msg, undo) => {
+    const { error } = await sb.from('doe_nct').update(patch).eq('id', id);
+    if (error) return toast(errorText(error), { error: true });
+    await loadDoe();
+    renderList();
+    toast(msg, undo ? { action: { label: 'Undo', run: () => save(undo, 'Undone') } } : {});
+  };
+  if (what === 'done') return save({ done_at: new Date().toISOString() }, `${DOE_KINDS[x.kind]} done: ${x.plate}`, { done_at: null });
+  if (what === 'undo') return save({ done_at: null }, `${x.plate} back on the list`);
+  if (what === 'delete') {
+    if (!confirmTap(act, 'Tap again')) return;
+    const { error } = await sb.from('doe_nct').delete().eq('id', id);
+    if (error) return toast(errorText(error), { error: true });
+    if (doe.edit?.id === id) doe.edit = null;
+    await loadDoe();
+    renderList();
+    toast(`Deleted: ${DOE_KINDS[x.kind]} ${x.plate}`);
+  }
+}
+
+// Picking a plate the app knows fills in the car
+function onDoeInput(ev) {
+  if (ev.target.name !== 'plate') return;
+  const v = doeCarOf(ev.target.value);
+  const car = $('#doeForm [name=car]');
+  if (v && car && !clean(car.value)) car.value = doeCarText(v);
+}
+
 function renderSupplies() {
   const view = $('#suppliesView');
   if (!S.suppliesReady) {
@@ -5208,7 +5411,7 @@ const HELP = [
     <p>The manager marks it <b>Ordered</b>, and <b>Got it</b> when it arrives. The manager can print the list.</p>
     <p><b>🟫 Mats on the shelf</b> (same screen): the mats we already have. Add sets with <b>+ Add mats to the shelf</b> (make and model, or blank for any car). When someone notes <b>Mats missing</b> on a car they fit, the app tells them.</p>` },
   { id: 'admin', title: 'Adding & selling cars (managers)', tabs: ['stock'], admin: true, body: `
-    <p><b>+ New stock</b> (Stock tab): plate, make, model, colour, VRT / NCT, <b>the services the car needs</b> (or <b>All</b>) and On site / Due in. Already sold? Tick <b>Already sold</b>. Scratches, scuffed wheels or missing parts? Tick them under <b>Issues on arrival</b>.</p>
+    <p><b>+ New stock</b> (Stock tab): plate, make, model, colour, DOE / NCT, <b>the services the car needs</b> (or <b>All</b>) and On site / Due in. Already sold? Tick <b>Already sold</b>. Scratches, scuffed wheels or missing parts? Tick them under <b>Issues on arrival</b>.</p>
     <p><b>Mark sold</b> on a stock car and pick the delivery date and time. A car that arrives already sold: <b>+ New stock</b> → <b>Already sold</b>.</p>
     <p>The <b>chart icon</b> is the pay report: Full Valet cars per person, for <b>this month</b> (or this / last week). Print it before using the 🗑 to clear someone’s records.</p>` },
   { id: 'trade', title: 'Trade cars (sales)', tabs: ['trade'], body: `
@@ -5220,9 +5423,15 @@ const HELP = [
       <li>The card shows days on site (amber after 14, red after 30) and the result against the allowance.</li>
       <li>Changed your mind? A manager taps <b>Keep for retail → Stock</b>.</li></ul>
     <p>Only managers and the sales team see the Trade tab — it has prices.</p>` },
-  { id: 'overview', title: 'Overview (managers)', tabs: [], admin: true, sales: true, body: `
+  { id: 'overview', title: 'Overview (managers)', tabs: [], only: () => seesOverview(), body: `
     <p>The <b>four-squares icon</b> at the top opens the Overview: the whole company at a glance — stock, sold cars, what goes out today, viewings, cars at the bodyshop or on loan, what needs attention, how old the stock is and who is working on what right now.</p>
     <p>Everything is live from the app. Tap any number or line to open that list.</p>` },
+  { id: 'doe', title: 'DOE / NCT bookings', tabs: [], only: () => canDoe(), body: `
+    <p>The <b>clipboard button</b> at the top (or <b>🛂 DOE / NCT</b> on a car) opens your list of DOE and NCT bookings. Only you see it.</p>
+    <ul><li><b>Book:</b> DOE or NCT, the plate (cars in the app are suggested and the car fills in), the day and the time, and a note if you want.</li>
+      <li>The list goes by day — today first. It shows the plate, the car, the day and time, and <b>who booked it</b>.</li>
+      <li><b>✓ Done</b> when the car has been. A booking from a past day that isn’t done shows in red at the top.</li>
+      <li>Cars with a booking show a <b>🛂 DOE · day · time</b> chip (only you see it). <b>🖨 Print</b> prints what’s coming up.</li></ul>` },
   { id: 'phone', title: 'Phone tips', tabs: [], body: `
     <ul><li><b>iPhone:</b> Safari → Share → <b>Add to Home Screen</b>. Open it from the icon.</li>
       <li><b>Notifications:</b> tap your initial (top right) → <b>Enable notifications</b>.</li>
@@ -5233,7 +5442,7 @@ const HELP = [
 
 function openHelp() {
   const topics = HELP.filter(h => (!h.admin || isAdmin()) && (!h.sales || salesManager()) && (!h.only || h.only()));
-  const first = S.view === 'supplies' ? 'supplies' : S.view === 'costs' ? 'costs' : (topics.find(h => h.tabs.includes(S.tab))?.id ?? 'jobs');
+  const first = S.view === 'supplies' ? 'supplies' : S.view === 'costs' ? 'costs' : S.view === 'doe' ? 'doe' : S.view === 'overview' ? 'overview' : (topics.find(h => h.tabs.includes(S.tab))?.id ?? 'jobs');
   openSheet(`${sheetHead('How to use the app')}
     <div class="help">${topics.map(h => `<details ${h.id === first ? 'open' : ''}>
       <summary>${esc(h.title)}</summary><div class="help-body">${h.body}</div>
@@ -5488,6 +5697,11 @@ function wireUi() {
   $('#costsBtn').addEventListener('click', () => setView('costs'));
   $('#costsView').addEventListener('submit', onCostsSubmit);
   $('#costsView').addEventListener('click', onCostsClick);
+  $('#doeBtn').innerHTML = ICON.doe;
+  $('#doeBtn').addEventListener('click', () => { doe.car = null; setView('doe'); });
+  $('#doeView').addEventListener('submit', onDoeSubmit);
+  $('#doeView').addEventListener('click', onDoeClick);
+  $('#doeView').addEventListener('input', onDoeInput);
   $('#suppliesView').addEventListener('submit', onSuppliesSubmit);
   $('#suppliesView').addEventListener('click', onSuppliesClick);
   $('#suppliesView').addEventListener('input', e => { if (e.target.name === 'supply_item') drawSupplyMatsHint(e.target.value); });
@@ -5601,7 +5815,7 @@ async function loadChanges() {
   S.profiles = new Map(p.data.map(x => [x.id, x]));
   S.me = S.profiles.get(S.session.user.id) ?? S.me;
   S.syncedAt = mark;
-  await Promise.all([refreshPhotoUrls(), loadSupplies(), loadMats(), loadMyMonth(), loadIssues(), loadWorkLog(), loadTrades().then(refreshPhotoUrls)]);
+  await Promise.all([refreshPhotoUrls(), loadSupplies(), loadMats(), loadMyMonth(), loadIssues(), loadWorkLog(), loadTrades().then(refreshPhotoUrls), loadDoe()]);
 }
 
 async function refreshData() {
