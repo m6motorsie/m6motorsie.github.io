@@ -6,7 +6,7 @@ import { SUPABASE_URL, SUPABASE_ANON_KEY, LOGIN_DOMAIN, VAPID_PUBLIC_KEY } from 
 // ---------------------------------------------------------------------
 // Shown in the help sheet, so anyone can check their phone has the latest app.
 // Keep in step with the ?v= in index.html.
-const APP_VERSION = '177';
+const APP_VERSION = '178';
 const BUCKET = 'vehicle-photos';
 const PURGE_DAYS = 30;
 
@@ -2061,7 +2061,8 @@ async function onListClick(e) {
   if (QUEUE_KEYS.includes(job)) {
     if (act === 'jobask') return salesManager() && openJobSheet(v, job, 'ask');
     if (act === 'jobsuggest') return doesJob(job) && openJobSheet(v, job, 'suggest');
-    if (act === 'jobyes') return salesManager() && approveJob(v, job);
+    if (act === 'jobyes') return (salesManager() || addsJob(job)) && approveJob(v, job);
+    if (act === 'jobadd') return addsJob(job) && openJobSheet(v, job, 'add');
     if (act === 'jobno') return salesManager() && confirmTap(btn, `Tap again — no ${QUEUE_JOBS[job].noun}`) && updateVehicle(v.id, { [`${job}_suggested_at`]: null }).then(renderAll, err => toast(errorText(err), { error: true }));
   }
   if (act === 'drive') return canTestdrive() && needsDrive(v) && openDriveSheet(v);
@@ -3468,6 +3469,7 @@ function printIssuesList() {
 const QUEUE_JOBS = {
   polish: {
     icon: '✨', noun: 'polish', title: 'Polish', team: 'polish team', btn: 'polish-btn',
+    direct: true,  // the polish team puts cars on the list themselves, no approval (060_*.sql)
     doing: 'POLISHING', done: 'POLISHED', listTitle: 'To polish',
     what: 'What to polish?', placeholder: 'e.g. bonnet swirls, rear bumper scratches',
     empty: 'Nothing to polish right now. 👍',
@@ -3482,6 +3484,8 @@ const QUEUE_JOBS = {
 const QUEUE_KEYS = Object.keys(QUEUE_JOBS);
 const queueReady = (k, v) => `${k}_suggested_at` in v;  // (after its migration ran)
 const doesJob = k => myServiceKeys().includes(k);
+// The job's team adds cars straight to its list (no suggestion / approval)
+const addsJob = k => !!QUEUE_JOBS[k]?.direct && doesJob(k);
 const seesJobList = k => doesJob(k) || salesManager() || canManageTeam();
 const jobSuggested = (v, k) => !!v[`${k}_suggested_at`] && v.status !== 'delivered' && !v.services.includes(k);
 function jobQueue(k) {
@@ -3502,10 +3506,12 @@ function jobListHTML(k) {
       <div class="dent-car">${n ? `<span class="queue-no">#${n}</span>` : ''}${plateHTML(v)}
         <span class="vehicle-name">${esc(carName(v))} ${colourHTML(v.color)}</span>
         <span class="dent-where">${esc(whereLabel(v))}</span>
+        ${n && v[`${k}_asked_by`] ? `<span class="job-asked">Asked by <b>${esc(nameOf(v[`${k}_asked_by`]))}</b> · ${esc(fmtDate(v[`${k}_asked_at`]))}</span>` : ''}
       </div>
       <div class="dent-fix">${n ? esc(v[`${k}_note`] || J.title) : `<strong>${esc(nameOf(v[`${k}_suggested_by`]))} suggests:</strong> ${esc(v[`${k}_suggest_note`] || J.noun)}`}</div>
       <div class="dent-actions">${n ? (doesJob(k) || isAdmin() ? serviceHTML(v, k) : '')
-        : salesManager() ? `<button class="btn small ghost" data-act="jobno">✕ No</button><button class="btn small ${J.btn} on" data-act="jobyes">${J.icon} Approve</button>` : '<span class="muted">Waiting for sales</span>'}</div>
+        : salesManager() ? `<button class="btn small ghost" data-act="jobno">✕ No</button><button class="btn small ${J.btn} on" data-act="jobyes">${J.icon} Approve</button>`
+          : addsJob(k) ? `<button class="btn small ${J.btn} on" data-act="jobyes">${J.icon} Add to list</button>` : '<span class="muted">Waiting for sales</span>'}</div>
     </div>`;
   const parts = [];
   const answer = salesManager() && suggested.length;  // the sales managers decide them: show those first
@@ -3523,6 +3529,7 @@ function queueJobButtons(v, b) {
     const J = QUEUE_JOBS[k];
     if (salesManager() && jobSuggested(v, k)) first += b('jobno', `✕ No ${J.noun}`, 'ghost', k) + b('jobyes', `${J.icon} Approve ${J.noun}`, `${J.btn} on`, k);
     else if (salesManager()) last += b('jobask', `${J.icon} ${J.title}`, `ghost ${J.btn}`, k);
+    else if (addsJob(k)) last += b('jobadd', `${J.icon} ${J.title}`, `ghost ${J.btn}`, k);
     else if (doesJob(k) && !jobSuggested(v, k)) last += b('jobsuggest', `${J.icon} Suggest ${J.noun}`, `ghost ${J.btn}`, k);
   }
   return [first, last];
@@ -3543,19 +3550,21 @@ function queueJobChips(v) {
   return out;
 }
 
-// ask: a manager asks for the job (adds it to the car); suggest: its team suggests one
+// ask: a manager asks for the job (adds it to the car); add: its team adds it
+// itself (polish); suggest: its team suggests one for sales to approve
 function openJobSheet(v, k, mode) {
   const J = QUEUE_JOBS[k];
-  const ask = mode === 'ask';
+  const ask = mode !== 'suggest';
+  const add = mode === 'add';
   const sheet = openSheet(`<form class="form" id="jobForm" novalidate>
-    ${sheetHead(ask ? `Ask for ${J.noun}` : `Suggest ${J.noun}`)}
+    ${sheetHead(add ? `Add to the ${J.title} list` : ask ? `Ask for ${J.noun}` : `Suggest ${J.noun}`)}
     <div class="hold-car">${plateHTML(v)}<span class="muted">${esc(carName(v))}</span></div>
     <label>${J.what}<input name="what" autocomplete="off" value="${esc(ask ? v[`${k}_suggest_note`] : '')}" placeholder="${esc(J.placeholder)}"></label>
-    <p class="hint" style="margin:0">${ask ? `The car goes on the ${esc(J.title)} list and the ${J.team} is told.` : 'The sales team is told and approves it (or not).'}</p>
+    <p class="hint" style="margin:0">${add ? `The car goes straight on the ${esc(J.title)} list, with your name.` : ask ? `The car goes on the ${esc(J.title)} list and the ${J.team} is told.` : 'The sales team is told and approves it (or not).'}</p>
     <p class="form-error" id="jobError" hidden></p>
     <div class="sheet-actions">
       <button type="button" class="btn ghost" data-close>Cancel</button>
-      <button type="submit" class="btn primary">${J.icon} ${ask ? `Ask for ${J.noun}` : 'Suggest'}</button>
+      <button type="submit" class="btn primary">${J.icon} ${add ? 'Add to list' : ask ? `Ask for ${J.noun}` : 'Suggest'}</button>
     </div>
   </form>`);
   const form = $('#jobForm', sheet);
@@ -3568,7 +3577,7 @@ function openJobSheet(v, k, mode) {
       await updateVehicle(v.id, patch);
       closeSheet();
       renderAll();
-      toast(ask ? `${J.title} asked for — the ${J.team} has been told` : 'Suggestion sent to the sales team');
+      toast(add ? `On the ${J.title} list` : ask ? `${J.title} asked for — the ${J.team} has been told` : 'Suggestion sent to the sales team');
     } catch (err) { const el = $('#jobError', form); el.textContent = errorText(err); el.hidden = false; }
   };
 }
@@ -3578,7 +3587,7 @@ async function approveJob(v, k) {
   try {
     await updateVehicle(v.id, { services: withService(v, k), [`${k}_note`]: clean(v[`${k}_suggest_note`]) });
     renderAll();
-    toast(`${QUEUE_JOBS[k].title} approved — on the ${QUEUE_JOBS[k].title} list`);
+    toast(salesManager() ? `${QUEUE_JOBS[k].title} approved — on the ${QUEUE_JOBS[k].title} list` : `On the ${QUEUE_JOBS[k].title} list`);
   } catch (err) { toast(errorText(err), { error: true }); }
 }
 
@@ -5497,7 +5506,8 @@ const HELP = [
     <p>Smart repair team: the list is in order — sold cars going out soonest first. Tap <b>▶</b> to start and again when it’s done. See a car that needs it? Tap <b>🛠 Suggest smart repair</b> — the sales team approves it or not.</p>` },
   { id: 'polish', title: 'Polish', tabs: ['polish', 'stock'], body: `
     <p>The sales team taps <b>✨ Polish</b> on a car and writes what to polish — it goes on the <b>Polish</b> list and the polish team is told.</p>
-    <p>Polish team: the list is in order — sold cars going out soonest first. Tap <b>▶</b> to start and again when it’s done. See a car that needs it? Tap <b>✨ Suggest polish</b> — the sales team approves it or not.</p>` },
+    <p>Polish team: the list is in order — sold cars going out soonest first. Tap <b>▶</b> to start and again when it’s done. See a car that needs it? Tap <b>✨ Polish</b> on it, write what to polish and it goes straight on the list — no approval needed.</p>
+    <p>Each car on the list shows who put it there and when (<b>Asked by … · day time</b>).</p>` },
   { id: 'bodykit', title: 'Body kit', tabs: ['stock', 'in_prep', 'sold'], body: `
     <p>A manager ticks <b>Body kit</b> on a car (<b>More → Edit</b>) and writes which kit — it shows on the card as <b>Body kit: …</b>.</p>
     <p>Whoever fits body kits gets the button: <b>▶</b> when you start, tap again when it’s done. The car isn’t ready until the kit is on.</p>` },

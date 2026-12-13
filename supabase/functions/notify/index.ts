@@ -334,7 +334,7 @@ async function jobRequested(vehicle_id: string, k: string) {
       .filter(Boolean).join(" · "),
     url: `./?tab=${J.tab}`,
     tag: `${k}-${v.id}`,
-  }, { onlyUsers: (people ?? []).map((p) => p.id as string) }));
+  }, { onlyUsers: (people ?? []).map((p) => p.id as string), exceptUser: v[`${k}_asked_by`] ?? undefined }));  // not who added it (060)
 }
 
 async function jobSuggested(vehicle_id: string, k: string) {
