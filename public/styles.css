@@ -1044,3 +1044,5 @@ button.chip.drive:active { transform: scale(.97); }
 .dent-hist-row { display: grid; grid-template-columns: 64px 1fr; gap: 8px; padding: 8px 0; border-top: 1px solid var(--line, rgba(127,127,127,.2)); }
 .dent-hist-row small { display: block; color: var(--muted, #888); }
 .dent-hist-day { font-weight: 700; }
+.dent-people { display: grid; gap: 4px; margin: 10px 0; }
+.dent-person { display: flex; justify-content: space-between; padding: 6px 10px; border-radius: 8px; background: rgba(139,92,246,.12); }

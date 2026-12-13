@@ -6,7 +6,7 @@ import { SUPABASE_URL, SUPABASE_ANON_KEY, LOGIN_DOMAIN, VAPID_PUBLIC_KEY } from 
 // ---------------------------------------------------------------------
 // Shown in the help sheet, so anyone can check their phone has the latest app.
 // Keep in step with the ?v= in index.html.
-const APP_VERSION = '175';
+const APP_VERSION = '176';
 const BUCKET = 'vehicle-photos';
 const PURGE_DAYS = 30;
 
@@ -2020,7 +2020,7 @@ function printCurrentList() {
 // ---------------------------------------------------------------------
 async function onListClick(e) {
   if (e.target.closest('[data-tidy-stock]')) return openTidyStock();
-  if (e.target.closest('[data-dent-stats]')) return openDentStats();
+  if (e.target.closest('[data-dent-stats]')) { dentStats.preset = 'this-month'; dentStats.m = null; dentStats.y = new Date().getFullYear(); return openDentStats(); }
   const go = e.target.closest('[data-goto-tab]');
   if (go) { switchTab(go.dataset.gotoTab); window.scrollTo(0, 0); return; }
   if (e.target.closest('[data-clear-viewings]')) {
@@ -2527,41 +2527,74 @@ function dentStatsHTML() {
   const month = dentsIn(now.getFullYear(), now.getMonth()).length;
   const year = dentsIn(now.getFullYear()).length;
   return `<p class="viewing-stats dent-stats">🔨 <strong>${month}</strong> ${month === 1 ? 'dent' : 'dents'} done this month · <strong>${year}</strong> in ${now.getFullYear()}
-    <button type="button" class="link-btn" data-dent-stats>📊 Month by month ›</button></p>`;
+    <button type="button" class="link-btn" data-dent-stats>📊 Report ›</button></p>`;
 }
 
-function openDentStats(y = new Date().getFullYear(), m = null) {
+// Like the pay report: period buttons + two Excel downloads, then month by month for a year.
+const DENT_PRESETS = [['this-month', 'This month'], ['this-week', 'This week'], ['last-week', 'Last week'], ['last-month', 'Last month'], ['this-year', 'This year']];
+const dentStats = { preset: 'this-month', y: new Date().getFullYear(), m: null };
+
+function dentRange() {
+  if (dentStats.m !== null) return [new Date(dentStats.y, dentStats.m, 1), new Date(dentStats.y, dentStats.m + 1, 1)];
+  if (dentStats.preset === 'this-year') { const y = new Date().getFullYear(); return [new Date(y, 0, 1), new Date(y + 1, 0, 1)]; }
+  return presetRange(dentStats.preset);
+}
+const dentsBetween = (a, b) => (S.dentHist ?? []).filter(h => { const d = new Date(h.at); return d >= a && d < b; });
+const dentPlate = h => [h.reg_ie, h.reg_imp].map(clean).filter(Boolean).join(' / ');
+const dentCar = h => [h.make, h.model].map(clean).filter(Boolean).join(' ');
+
+function openDentStats() {
   const now = new Date();
-  const thisYear = y === now.getFullYear();
-  if (m === null) m = thisYear ? now.getMonth() : 11;
+  const [a, b] = dentRange();
+  const last = addDays(b, -1);
+  const label = dentStats.m !== null ? `${MONTHS[dentStats.m]} ${dentStats.y}` : `${longDate(a)} – ${longDate(last)}`;
+  const list = dentsBetween(a, b);
+  const people = new Map();
+  for (const h of list) people.set(nameOf(h.by_id), (people.get(nameOf(h.by_id)) ?? 0) + 1);
+  const y = dentStats.y, thisYear = y === now.getFullYear();
   const per = MONTHS.map((_, i) => dentsIn(y, i).length);
   const most = Math.max(1, ...per);
-  const total = per.reduce((a, b) => a + b, 0);
-  const first = per.findIndex(n => n > 0);
-  const months = first < 0 ? 1 : Math.max(1, (thisYear ? now.getMonth() : 11) - first + 1);
-  const list = dentsIn(y, m);
-  const people = new Map();
-  for (const h of dentsIn(y)) people.set(nameOf(h.by_id), (people.get(nameOf(h.by_id)) ?? 0) + 1);
   const oldest = (S.dentHist ?? []).length ? new Date(S.dentHist[S.dentHist.length - 1].at).getFullYear() : y;
   const sheet = openSheet(`${sheetHead('🔨 Dents done')}
-    <div class="cost-nav dent-nav">
-      <button type="button" class="btn small ghost" data-dy="-1" aria-label="Previous year"${y <= Math.min(oldest, now.getFullYear()) ? ' disabled' : ''}>‹</button>
-      <strong>${y}</strong>
-      <button type="button" class="btn small ghost" data-dy="1" aria-label="Next year"${thisYear ? ' disabled' : ''}>›</button>
+    <div class="panel">
+      <h2>Period</h2>
+      <div class="presets">${DENT_PRESETS.map(([k, l]) => `<button type="button" class="btn small${dentStats.m === null && dentStats.preset === k ? ' primary' : ''}" data-dp="${k}">${l}</button>`).join('')}</div>
+      <div class="report-actions">
+        <button type="button" class="btn" data-dcsv="summary">Download summary (Excel)</button>
+        <button type="button" class="btn" data-dcsv="list">Download full list (Excel)</button>
+      </div>
     </div>
-    <div class="cost-total"><small>Done in ${y}</small><b>${total}</b>
-      <span class="muted">${total ? `average ${(total / months).toFixed(1).replace(/\.0$/, '')} a month` : 'none yet'}${people.size ? ` · ${[...people].sort((a, b) => b[1] - a[1]).map(([n, c]) => `${esc(n)} ${c}`).join(' · ')}` : ''}</span></div>
-    <div class="ov-bars">${MONTHS.map((name, i) => `<button type="button" class="ov-bar${i === m ? ' on' : ''}" data-dm="${i}"${thisYear && i > now.getMonth() ? ' disabled' : ''}><span>${name}</span>
-      <span class="ov-track"><span class="ov-fill dent" style="width:${Math.round(per[i] / most * 100)}%"></span></span><strong>${per[i] || '—'}</strong></button>`).join('')}</div>
-    <h3 class="dent-month-title">${MONTHS[m]} ${y} <span class="badge grey">${list.length}</span></h3>
-    ${list.length ? `<div class="dent-hist">${list.map(h => `<div class="dent-hist-row">
-      <span class="dent-hist-day">${esc(fmtDate(h.at, false))}</span>
-      <span><strong>${esc([h.reg_ie, h.reg_imp].map(clean).filter(Boolean).join(' / ') || '—')}</strong> ${esc([h.make, h.model].map(clean).filter(Boolean).join(' '))}
-        <small>✓ ${esc(nameOf(h.by_id))}${clean(h.note) ? ` · ${esc(h.note)}` : ''}</small></span>
-    </div>`).join('')}</div>` : '<p class="muted">No dents done this month.</p>'}
+    <div class="panel">
+      <div class="cost-total"><small>${esc(label)}</small><b>${list.length}</b><span class="muted">${list.length === 1 ? 'dent' : 'dents'} done</span></div>
+      ${people.size ? `<div class="dent-people">${[...people].sort((p, q) => q[1] - p[1]).map(([n, c]) => `<div class="dent-person"><span>${esc(n)}</span><strong>${c}</strong></div>`).join('')}</div>` : ''}
+      ${list.length ? `<div class="dent-hist">${list.map(h => `<div class="dent-hist-row">
+        <span class="dent-hist-day">${esc(fmtDate(h.at, false))}</span>
+        <span><strong>${esc(dentPlate(h) || '—')}</strong> ${esc(dentCar(h))}
+          <small>✓ ${esc(nameOf(h.by_id))}${clean(h.note) ? ` · ${esc(h.note)}` : ''}</small></span>
+      </div>`).join('')}</div>` : '<p class="muted">No dents done in this period.</p>'}
+    </div>
+    <div class="panel">
+      <h2>Month by month</h2>
+      <div class="cost-nav dent-nav">
+        <button type="button" class="btn small ghost" data-dy="-1" aria-label="Previous year"${y <= Math.min(oldest, now.getFullYear()) ? ' disabled' : ''}>‹</button>
+        <strong>${y} · ${per.reduce((p, q) => p + q, 0)}</strong>
+        <button type="button" class="btn small ghost" data-dy="1" aria-label="Next year"${thisYear ? ' disabled' : ''}>›</button>
+      </div>
+      <div class="ov-bars">${MONTHS.map((name, i) => `<button type="button" class="ov-bar${dentStats.m === i ? ' on' : ''}" data-dm="${i}"${thisYear && i > now.getMonth() ? ' disabled' : ''}><span>${name}</span>
+        <span class="ov-track"><span class="ov-fill dent" style="width:${Math.round(per[i] / most * 100)}%"></span></span><strong>${per[i] || '—'}</strong></button>`).join('')}</div>
+    </div>
     <div class="sheet-actions"><button type="button" class="btn ghost" data-close>Close</button></div>`);
-  sheet.querySelectorAll('[data-dy]').forEach(b => b.onclick = () => openDentStats(y + Number(b.dataset.dy)));
-  sheet.querySelectorAll('[data-dm]').forEach(b => b.onclick = () => openDentStats(y, Number(b.dataset.dm)));
+  const again = () => { const top = sheet.scrollTop; openDentStats(); sheet.scrollTop = top; };
+  sheet.querySelectorAll('[data-dp]').forEach(x => x.onclick = () => { dentStats.preset = x.dataset.dp; dentStats.m = null; dentStats.y = now.getFullYear(); again(); });
+  sheet.querySelectorAll('[data-dm]').forEach(x => x.onclick = () => { dentStats.m = Number(x.dataset.dm); again(); });
+  sheet.querySelectorAll('[data-dy]').forEach(x => x.onclick = () => { dentStats.y += Number(x.dataset.dy); dentStats.m = null; again(); });
+  sheet.querySelectorAll('[data-dcsv]').forEach(x => x.onclick = () => {
+    const tag = `${inputDate(a)}_${inputDate(last)}`;
+    if (x.dataset.dcsv === 'summary') return downloadCsv(`dents_summary_${tag}.csv`, [['Team member', 'Dents', 'Period'],
+      ...[...people].sort((p, q) => q[1] - p[1]).map(([n, c]) => [n, c, label]), ['Total', list.length, label]]);
+    downloadCsv(`dents_${tag}.csv`, [['Date', 'Plate', 'Car', 'Where', 'Done by'],
+      ...[...list].reverse().map(h => [csvDate(h.at), dentPlate(h), dentCar(h), h.note, nameOf(h.by_id)])]);
+  });
 }
 
 // Take a car off the Dent list (repair done), with Undo.
@@ -5457,7 +5490,7 @@ const HELP = [
     <p>A manager ticks <b>Body kit</b> on a car (<b>More → Edit</b>) and writes which kit — it shows on the card as <b>Body kit: …</b>.</p>
     <p>Whoever fits body kits gets the button: <b>▶</b> when you start, tap again when it’s done. The car isn’t ready until the kit is on.</p>` },
   { id: 'dent', title: 'Dent list', tabs: ['dent'], body: `
-    <p>On top: how many dents were done this month and this year — <b>📊 Month by month</b> shows every month, the cars and who did them. Tapping <b>Done</b> also writes “🔨 Dent done” on the car’s 🔧 Log, with your name. On the car’s card there’s just the lilac <b>DENT</b> tag; where the dent is and the photos are only here.</p>
+    <p>On top: how many dents were done this month and this year — <b>📊 Report</b> works like the pay report: This month / This week / Last week / Last month / This year, who did how many, the cars, two Excel downloads, and every month of the year. Tapping <b>Done</b> also writes “🔨 Dent done” on the car’s 🔧 Log, with your name. On the car’s card there’s just the lilac <b>DENT</b> tag; where the dent is and the photos are only here.</p>
     <p>Tap <b>Dent</b> on a car, write where the dent is and add up to 3 photos. The car stays where it is — it’s just added to the list, where the photos show (tap one to enlarge).</p>
     <p>The manager can print the list from the <b>Dent</b> tab. When a car is fixed, the person who signs dents off taps <b>Done</b>.</p>` },
   { id: 'bodyshop', title: 'Bodyshop', tabs: ['bodyshop'], body: `
