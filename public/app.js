@@ -6,7 +6,7 @@ import { SUPABASE_URL, SUPABASE_ANON_KEY, LOGIN_DOMAIN, VAPID_PUBLIC_KEY } from 
 // ---------------------------------------------------------------------
 // Shown in the help sheet, so anyone can check their phone has the latest app.
 // Keep in step with the ?v= in index.html.
-const APP_VERSION = '174';
+const APP_VERSION = '175';
 const BUCKET = 'vehicle-photos';
 const PURGE_DAYS = 30;
 
@@ -300,7 +300,7 @@ async function loadAll() {
   S.me = S.profiles.get(S.session.user.id) ?? null;
   S.vehicles = new Map(v.data.map(x => [x.id, withJobs(x)]));
   S.syncedAt = syncMark();
-  await Promise.all([refreshPhotoUrls(), loadSupplies(), loadMats(), loadMyMonth(), loadIssues(), loadWorkLog(), loadTrades().then(refreshPhotoUrls), loadDoe()]);
+  await Promise.all([refreshPhotoUrls(), loadSupplies(), loadMats(), loadMyMonth(), loadIssues(), loadWorkLog(), loadTrades().then(refreshPhotoUrls), loadDoe(), loadDentHist()]);
 }
 
 // Trade cars (managers + sales only; others get nothing back). Finished ones
@@ -1663,7 +1663,6 @@ function cardHTML(v) {
     tab === 'loan' ? detailRow('Customer', v.loan_to) : '',
     tab === 'loan' ? detailRow('Phone', phone, `<a href="tel:${esc(phone.replace(/[^\d+]/g, ''))}">${esc(phone)}</a>`) : '',
     tab === 'loan' ? detailRow('Out since', v.loan_since && fmtDate(v.loan_since)) : '',
-    inDent(v) ? detailRow('Dent', v.dent_notes || 'On the dent list') : '',
     ...QUEUE_KEYS.map(k => v.services.includes(k) && v[`${k}_state`] !== 'done' ? detailRow(QUEUE_JOBS[k].title, v[`${k}_note`]) : ''),
     tab === 'bodyshop' ? detailRow('Work', v.body_notes) : '',
     tab === 'bodyshop' ? detailRow('Bodyshop', v.body_place) : '',
@@ -1852,6 +1851,7 @@ function listHTML(tab) {
       : tab === 'sold' ? soldHTML(list) : tab === 'viewing' ? viewingHTML(list)
         : tab === 'dent' ? dentHTML(list) : list.map(cardHTML).join('');
     if (tab === 'refresh') return refreshHTML(list);
+    if (!S.search && tab === 'dent') return dentStatsHTML() + (here || `<p class="empty">${EMPTY[tab]}</p>`);
     if (!S.search && tab === 'viewing') return viewingStatsHTML() + tradeWashHTML() + (here || (washShown().length ? '' : `<p class="empty">${EMPTY[tab]}</p>`));
     // Managers: clear cars that left before the app was used properly (never marked sold / delivered)
     const tidy = tab === 'stock' && isAdmin() && list.length
@@ -1937,7 +1937,7 @@ function printSoldList() {
     if (g.key !== current) { current = g.key; rows.push({ group: g.title }); }
     const notes = [clean(v.notes), clean(v.mechanical_notes) && `Mechanical: ${clean(v.mechanical_notes)}`,
       clean(v.vrt_nct) && `DOE/NCT: ${clean(v.vrt_nct)}`,
-      v.services.includes('bodykit') && `Body kit: ${clean(v.bodykit_note) || 'requested'}`, inDent(v) && `Dent: ${clean(v.dent_notes) || 'on the dent list'}`,
+      v.services.includes('bodykit') && `Body kit: ${clean(v.bodykit_note) || 'requested'}`, inDent(v) && 'On the Dent list',
       ...openIssues(v).map(i => `Issue: ${issueText(i)}`)]
       .filter(Boolean).map(esc).join('<br>');
     // No jobs column, no Ready to go and no SOLD · PRIORITY tag (owner's choice, v152)
@@ -2020,6 +2020,7 @@ function printCurrentList() {
 // ---------------------------------------------------------------------
 async function onListClick(e) {
   if (e.target.closest('[data-tidy-stock]')) return openTidyStock();
+  if (e.target.closest('[data-dent-stats]')) return openDentStats();
   const go = e.target.closest('[data-goto-tab]');
   if (go) { switchTab(go.dataset.gotoTab); window.scrollTo(0, 0); return; }
   if (e.target.closest('[data-clear-viewings]')) {
@@ -2500,6 +2501,69 @@ function openBodyshopForm(v) {
   };
 }
 
+// Dents done (059_*.sql): one history_events line per "Done" (kept when the car
+// is deleted; who tapped Done, where the dent was). Feeds the count on the
+// Dent tab and the month-by-month sheet. The work log line is written by the DB too.
+async function loadDentHist() {
+  const since = `${new Date().getFullYear() - 2}-01-01`;
+  const { data, error } = await sb.from('history_events').select('*').eq('kind', 'dent').gte('at', since).order('at', { ascending: false });
+  S.dentHistReady = !error;
+  S.dentHist = data ?? [];
+}
+
+async function afterDentChange() {
+  await Promise.all([loadDentHist(), loadWorkLog()]);
+  renderAll();
+}
+
+const dentsIn = (y, m = null) => (S.dentHist ?? []).filter(h => {
+  const d = new Date(h.at);
+  return d.getFullYear() === y && (m === null || d.getMonth() === m);
+});
+
+function dentStatsHTML() {
+  if (!S.dentHistReady) return '';
+  const now = new Date();
+  const month = dentsIn(now.getFullYear(), now.getMonth()).length;
+  const year = dentsIn(now.getFullYear()).length;
+  return `<p class="viewing-stats dent-stats">🔨 <strong>${month}</strong> ${month === 1 ? 'dent' : 'dents'} done this month · <strong>${year}</strong> in ${now.getFullYear()}
+    <button type="button" class="link-btn" data-dent-stats>📊 Month by month ›</button></p>`;
+}
+
+function openDentStats(y = new Date().getFullYear(), m = null) {
+  const now = new Date();
+  const thisYear = y === now.getFullYear();
+  if (m === null) m = thisYear ? now.getMonth() : 11;
+  const per = MONTHS.map((_, i) => dentsIn(y, i).length);
+  const most = Math.max(1, ...per);
+  const total = per.reduce((a, b) => a + b, 0);
+  const first = per.findIndex(n => n > 0);
+  const months = first < 0 ? 1 : Math.max(1, (thisYear ? now.getMonth() : 11) - first + 1);
+  const list = dentsIn(y, m);
+  const people = new Map();
+  for (const h of dentsIn(y)) people.set(nameOf(h.by_id), (people.get(nameOf(h.by_id)) ?? 0) + 1);
+  const oldest = (S.dentHist ?? []).length ? new Date(S.dentHist[S.dentHist.length - 1].at).getFullYear() : y;
+  const sheet = openSheet(`${sheetHead('🔨 Dents done')}
+    <div class="cost-nav dent-nav">
+      <button type="button" class="btn small ghost" data-dy="-1" aria-label="Previous year"${y <= Math.min(oldest, now.getFullYear()) ? ' disabled' : ''}>‹</button>
+      <strong>${y}</strong>
+      <button type="button" class="btn small ghost" data-dy="1" aria-label="Next year"${thisYear ? ' disabled' : ''}>›</button>
+    </div>
+    <div class="cost-total"><small>Done in ${y}</small><b>${total}</b>
+      <span class="muted">${total ? `average ${(total / months).toFixed(1).replace(/\.0$/, '')} a month` : 'none yet'}${people.size ? ` · ${[...people].sort((a, b) => b[1] - a[1]).map(([n, c]) => `${esc(n)} ${c}`).join(' · ')}` : ''}</span></div>
+    <div class="ov-bars">${MONTHS.map((name, i) => `<button type="button" class="ov-bar${i === m ? ' on' : ''}" data-dm="${i}"${thisYear && i > now.getMonth() ? ' disabled' : ''}><span>${name}</span>
+      <span class="ov-track"><span class="ov-fill dent" style="width:${Math.round(per[i] / most * 100)}%"></span></span><strong>${per[i] || '—'}</strong></button>`).join('')}</div>
+    <h3 class="dent-month-title">${MONTHS[m]} ${y} <span class="badge grey">${list.length}</span></h3>
+    ${list.length ? `<div class="dent-hist">${list.map(h => `<div class="dent-hist-row">
+      <span class="dent-hist-day">${esc(fmtDate(h.at, false))}</span>
+      <span><strong>${esc([h.reg_ie, h.reg_imp].map(clean).filter(Boolean).join(' / ') || '—')}</strong> ${esc([h.make, h.model].map(clean).filter(Boolean).join(' '))}
+        <small>✓ ${esc(nameOf(h.by_id))}${clean(h.note) ? ` · ${esc(h.note)}` : ''}</small></span>
+    </div>`).join('')}</div>` : '<p class="muted">No dents done this month.</p>'}
+    <div class="sheet-actions"><button type="button" class="btn ghost" data-close>Close</button></div>`);
+  sheet.querySelectorAll('[data-dy]').forEach(b => b.onclick = () => openDentStats(y + Number(b.dataset.dy)));
+  sheet.querySelectorAll('[data-dm]').forEach(b => b.onclick = () => openDentStats(y, Number(b.dataset.dm)));
+}
+
 // Take a car off the Dent list (repair done), with Undo.
 async function dentDone(v) {
   const photos = v.dent_photos ?? [];
@@ -2510,8 +2574,9 @@ async function dentDone(v) {
     await updateVehicle(v.id, patch);
     renderAll();
     toast('Dent done — taken off the list', {
-      action: { label: 'Undo', run: async () => { undone = true; await updateVehicle(v.id, undo); renderAll(); } },
+      action: { label: 'Undo', run: async () => { undone = true; await updateVehicle(v.id, undo); await afterDentChange(); } },
     });
+    afterDentChange();
     // The photos are deleted once the Undo is no longer offered
     if (photos.length) setTimeout(() => { if (!undone) removePhotos(photos); }, 9000);
   } catch (err) { toast(errorText(err), { error: true }); }
@@ -5392,6 +5457,7 @@ const HELP = [
     <p>A manager ticks <b>Body kit</b> on a car (<b>More → Edit</b>) and writes which kit — it shows on the card as <b>Body kit: …</b>.</p>
     <p>Whoever fits body kits gets the button: <b>▶</b> when you start, tap again when it’s done. The car isn’t ready until the kit is on.</p>` },
   { id: 'dent', title: 'Dent list', tabs: ['dent'], body: `
+    <p>On top: how many dents were done this month and this year — <b>📊 Month by month</b> shows every month, the cars and who did them. Tapping <b>Done</b> also writes “🔨 Dent done” on the car’s 🔧 Log, with your name. On the car’s card there’s just the lilac <b>DENT</b> tag; where the dent is and the photos are only here.</p>
     <p>Tap <b>Dent</b> on a car, write where the dent is and add up to 3 photos. The car stays where it is — it’s just added to the list, where the photos show (tap one to enlarge).</p>
     <p>The manager can print the list from the <b>Dent</b> tab. When a car is fixed, the person who signs dents off taps <b>Done</b>.</p>` },
   { id: 'bodyshop', title: 'Bodyshop', tabs: ['bodyshop'], body: `
@@ -5815,7 +5881,7 @@ async function loadChanges() {
   S.profiles = new Map(p.data.map(x => [x.id, x]));
   S.me = S.profiles.get(S.session.user.id) ?? S.me;
   S.syncedAt = mark;
-  await Promise.all([refreshPhotoUrls(), loadSupplies(), loadMats(), loadMyMonth(), loadIssues(), loadWorkLog(), loadTrades().then(refreshPhotoUrls), loadDoe()]);
+  await Promise.all([refreshPhotoUrls(), loadSupplies(), loadMats(), loadMyMonth(), loadIssues(), loadWorkLog(), loadTrades().then(refreshPhotoUrls), loadDoe(), loadDentHist()]);
 }
 
 async function refreshData() {

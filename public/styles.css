@@ -1033,3 +1033,14 @@ button.chip.drive:active { transform: scale(.97); }
 .doe-done summary::-webkit-details-marker { display: none; }
 .doe-done summary h2 { display: inline-block; margin: 0; }
 .btn.doe-btn { color: #0369a1; border-color: #7dd3fc; }
+
+/* Dents done count (v175) */
+.dent-stats { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; }
+.dent-stats .link-btn { margin-left: auto; }
+.ov-fill.dent { background: #8b5cf6; }
+.ov-bar.on { outline: 2px solid #8b5cf6; outline-offset: 2px; border-radius: 8px; }
+.dent-nav { justify-content: center; margin: 4px 0 10px; }
+.dent-month-title { margin: 16px 0 6px; }
+.dent-hist-row { display: grid; grid-template-columns: 64px 1fr; gap: 8px; padding: 8px 0; border-top: 1px solid var(--line, rgba(127,127,127,.2)); }
+.dent-hist-row small { display: block; color: var(--muted, #888); }
+.dent-hist-day { font-weight: 700; }
