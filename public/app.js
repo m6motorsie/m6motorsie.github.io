@@ -6,7 +6,7 @@ import { SUPABASE_URL, SUPABASE_ANON_KEY, LOGIN_DOMAIN, VAPID_PUBLIC_KEY } from 
 // ---------------------------------------------------------------------
 // Shown in the help sheet, so anyone can check their phone has the latest app.
 // Keep in step with the ?v= in index.html.
-const APP_VERSION = '179';
+const APP_VERSION = '180';
 const BUCKET = 'vehicle-photos';
 const PURGE_DAYS = 30;
 
@@ -5868,13 +5868,6 @@ function wireFabHide() {
   }, { passive: true });
 }
 
-// Header clock: "14:05" over "Mon 28 Sept"
-function tickClock() {
-  const now = new Date();
-  $('#clock strong').textContent = now.toLocaleTimeString('en-IE', { hour: '2-digit', minute: '2-digit' });
-  $('#clock span').textContent = now.toLocaleDateString('en-IE', { weekday: 'short', day: 'numeric', month: 'short' });
-}
-
 // ---------------------------------------------------------------------
 // Staying up to date without closing the app
 // ---------------------------------------------------------------------
@@ -5983,8 +5976,6 @@ function wireAutoUpdate() {
 
 function boot() {
   if (!sb) { showScreen('setup'); return; }
-  tickClock();
-  setInterval(tickClock, 15000);
   registerSw();
   wireUi();
   wireAutoUpdate();

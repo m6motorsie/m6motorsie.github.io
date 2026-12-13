@@ -130,20 +130,13 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--brand); out
 .brand { flex: 0 1 auto; min-width: 0; display: grid; line-height: 1.15; }
 .brand strong { font-size: 16px; }
 .brand span { font-size: 12px; opacity: .7; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.clock { flex: none; display: grid; justify-items: end; line-height: 1.15; margin-left: auto; margin-right: 6px; font-variant-numeric: tabular-nums; }
-.clock strong { font-size: 17px; }
-.clock span { font-size: 12px; opacity: .7; white-space: nowrap; }
 @media (max-width: 420px) {
-  .clock { margin-right: 0; }
-  .clock strong { font-size: 14px; }
-  .clock span { font-size: 10.5px; }
   .brand span#viewTitle { display: none; }
   .brand strong { font-size: 14.5px; white-space: nowrap; }
   .topbar { gap: 4px; }
   .topbar .icon-btn { width: 34px; }
   /* The logo already says "M6 Motors"; make room for the icons on small phones */
   body.is-admin .brand { display: none; }
-  body.is-admin .clock { margin-left: auto; }
 }
 .avatar {
   width: 36px; height: 36px; flex: none; border-radius: 50%; border: 0; cursor: pointer;
@@ -1061,7 +1054,7 @@ button.chip.drive:active { transform: scale(.97); }
 /* v179: the top-bar icons never make the page wider than the phone (that let the
    whole page slide sideways while swiping between tabs): they scroll inside the bar */
 .top-icons {
-  display: flex; align-items: center; gap: inherit; flex: 0 1 auto; min-width: 0;
+  display: flex; align-items: center; gap: inherit; flex: 0 1 auto; min-width: 0; margin-left: auto;
   overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none;
 }
 .top-icons::-webkit-scrollbar { display: none; }
