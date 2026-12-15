@@ -6,7 +6,7 @@ import { SUPABASE_URL, SUPABASE_ANON_KEY, LOGIN_DOMAIN, VAPID_PUBLIC_KEY } from 
 // ---------------------------------------------------------------------
 // Shown in the help sheet, so anyone can check their phone has the latest app.
 // Keep in step with the ?v= in index.html.
-const APP_VERSION = '182';
+const APP_VERSION = '183';
 const BUCKET = 'vehicle-photos';
 const PURGE_DAYS = 30;
 
@@ -4326,9 +4326,19 @@ function renderOverview() {
   for (const v of live) for (const kind of ['battery', 'fuel']) if (gaugeBad(v, kind)) energy.push([v, kind]);
   energy.sort((a, b) => lowLevel[a[0][GAUGES[a[1]].col]] - lowLevel[b[0][GAUGES[b[1]].col]] || isSold(b[0]) - isSold(a[0]));
   const energyText = (v, kind) => `${kind === 'battery' ? '🔋 Battery' : '⛽ Fuel'} ${gaugeName(kind, v[GAUGES[kind].col]).toLowerCase()}${isSold(v) ? ' — sold car' : ''}`;
+  // Cars on site whose fuel / battery nobody has marked yet (to map them all)
+  const missing = v => ['fuel', 'battery'].filter(k => GAUGES[k].on(v) && !v[GAUGES[k].col]);
+  const unchecked = live.filter(v => v.stock_status !== 'due_in' && !['loan', 'bodyshop'].includes(v.hold) && missing(v).length)
+    .sort((a, b) => isSold(b) - isSold(a) || new Date(a.created_at) - new Date(b.created_at));
+  const uncheckedText = v => `${missing(v).map(k => k === 'battery' ? '🔋 Battery' : '⛽ Fuel').join(' + ')} not checked yet${isSold(v) ? ' — sold car' : ''}`;
+  ovFull.unchecked = { title: `Not checked yet (${unchecked.length})`, html: unchecked.map(v => carLine(v, uncheckedText(v))).join('') };
+  const uncheckedBtn = unchecked.length
+    ? `<button type="button" class="ov-more" data-ov-more="unchecked">❓ Not checked yet: ${unchecked.length} car${unchecked.length === 1 ? '' : 's'} — see all ›</button>`
+    : '<p class="muted">Every car on site has its level marked. 👍</p>';
   const energyPanel = [...S.vehicles.values()].some(v => 'powertrain' in v) ? `<div class="panel"><h2>🔋 To charge / ⛽ to fuel <span class="badge${energy.length ? '' : ' grey'}">${energy.length}</span></h2>
     ${energy.length ? `<div class="ov-list">${energy.map(([v, kind]) => carLine(v, energyText(v, kind))).join('')}</div>`
-      : '<p class="muted">No car marked low, flat or empty. 👍</p>'}</div>` : '';
+      : '<p class="muted">No car marked low, flat or empty. 👍</p>'}
+    ${'fuel_level' in (live[0] ?? {}) ? uncheckedBtn : ''}</div>` : '';
 
   // Cars sold this month per salesperson (tap a bar for the cars)
   const bySeller = sellersOf(facts.sold);
