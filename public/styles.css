@@ -855,6 +855,8 @@ body.fabs-away .fab-row, body.fabs-away .help-fab { transform: translateY(140%);
 .ov-tile.good { border-color: #16a34a; } .ov-tile.good strong { color: #16a34a; }
 .ov-tile.warn { border-color: var(--issue-bd); } .ov-tile.warn strong { color: var(--issue-fg); }
 .ov-list { display: grid; gap: 6px; }
+.ov-more { background: none; border: 0; padding: 8px 4px 2px; color: var(--note-fg); font: inherit; font-size: 13.5px; font-weight: 600; cursor: pointer; text-align: left; }
+.ov-more:hover { text-decoration: underline; }
 .ov-line { display: flex; align-items: center; gap: 10px; text-align: left; padding: 8px 10px; border-radius: 10px;
   border: 1px solid var(--border); background: var(--surface-2); color: var(--text); font: inherit; cursor: pointer; }
 .ov-line > span:nth-child(2) { flex: 1; display: grid; }

@@ -6,7 +6,7 @@ import { SUPABASE_URL, SUPABASE_ANON_KEY, LOGIN_DOMAIN, VAPID_PUBLIC_KEY } from 
 // ---------------------------------------------------------------------
 // Shown in the help sheet, so anyone can check their phone has the latest app.
 // Keep in step with the ?v= in index.html.
-const APP_VERSION = '181';
+const APP_VERSION = '182';
 const BUCKET = 'vehicle-photos';
 const PURGE_DAYS = 30;
 
@@ -4305,17 +4305,21 @@ function renderOverview() {
   }
   att.sort((a, b) => a[0] - b[0]);
   const shown = att.slice(0, 10);
-  const attention = shown.length ? `<div class="ov-list">${shown.map(([lvl, v, tab, text]) => `<button type="button" class="ov-line lvl${lvl}" data-ov-tab="${tab}"${v.id ? ` data-ov-car="${v.id}"` : ''}>
+  const attLine = ([lvl, v, tab, text]) => `<button type="button" class="ov-line lvl${lvl}" data-ov-tab="${tab}"${v.id ? ` data-ov-car="${v.id}"` : ''}>
       <span class="ov-dot"></span><span><strong>${esc(text)}</strong><small>${esc(carName(v))} · ${esc(plateText(v))}</small></span><span class="person-chevron">›</span>
-    </button>`).join('')}${att.length > shown.length ? `<p class="muted">…and ${att.length - shown.length} more</p>` : ''}</div>`
+    </button>`;
+  ovFull.attention = { title: `Needs attention (${att.length})`, html: att.map(attLine).join('') };
+  const attention = shown.length ? `<div class="ov-list">${shown.map(attLine).join('')}${moreBtn('attention', att.length - shown.length)}</div>`
     : '<p class="muted">Nothing overdue or at risk right now. 👍</p>';
 
   // Stock cars that need a drive (30+ days), and cars to charge / to fuel
   const carLine = (v, text, side = '') => `<button type="button" class="ov-line" data-ov-tab="${tabOf(v)}" data-ov-car="${v.id}">
       <span><strong>${esc(text)}</strong><small>${esc(carName(v))} · ${esc(plateText(v))}</small></span>${side}<span class="person-chevron">›</span></button>`;
   const drives = driveList();
+  const driveLine = v => carLine(v, driveText(v), `<span class="age-days">${idleDays(v)} d</span>`);
+  ovFull.drives = { title: `🚗 Need a drive (${drives.length})`, html: drives.map(driveLine).join('') };
   const drivePanel = [...S.vehicles.values()].some(v => 'last_drive_at' in v) ? `<div class="panel"><h2>🚗 Need a drive <span class="badge${drives.length ? '' : ' grey'}">${drives.length}</span></h2>
-    ${drives.length ? `<div class="ov-list">${drives.slice(0, 12).map(v => carLine(v, driveText(v), `<span class="age-days">${idleDays(v)} d</span>`)).join('')}</div>${drives.length > 12 ? `<p class="muted">…and ${drives.length - 12} more</p>` : ''}`
+    ${drives.length ? `<div class="ov-list">${drives.slice(0, 12).map(driveLine).join('')}</div>${moreBtn('drives', drives.length - 12)}`
       : `<p class="muted">Every stock car has been driven in the last ${DRIVE_DAYS} days. 👍</p>`}</div>` : '';
   const lowLevel = { flat: 0, empty: 0, low: 1 };
   const energy = [];
@@ -4394,6 +4398,27 @@ function openSellerCars(key) {
 const STOCK_AGE = [['Under 30 days', 0, 30], ['30–59 days', 30, 60], ['60–89 days', 60, 90], ['90 days +', 90, Infinity]];
 const stockInAge = (stock, a, b) => stock.filter(v => { const d = daysSince(v.created_at); return d >= a && d < b; });
 
+// "…and N more" on the Overview lists opens the whole list in a sheet
+const ovFull = {};
+const moreBtn = (key, n) => n > 0 ? `<button type="button" class="ov-more" data-ov-more="${key}">…and ${n} more — see all ›</button>` : '';
+function openOvList(key) {
+  const list = ovFull[key];
+  if (!list) return;
+  const sheet = openSheet(`<div class="form">
+    ${sheetHead(list.title)}
+    <div class="ov-list">${list.html}</div>
+    <div class="sheet-actions"><button type="button" class="btn ghost" data-close>Close</button></div>
+  </div>`);
+  sheet.addEventListener('click', e => {
+    const b = e.target.closest('[data-ov-tab]');
+    if (!b || !b.dataset.ovTab) return;
+    closeSheet();
+    setView('main');
+    if (b.dataset.ovCar) followCard(b.dataset.ovCar, b.dataset.ovTab);
+    else { switchTab(b.dataset.ovTab); window.scrollTo(0, 0); }
+  });
+}
+
 // The cars in one stock-age bar, oldest first; tap one to go to its card
 function openStockAge(i) {
   const [label, a, b] = STOCK_AGE[i];
@@ -4419,6 +4444,8 @@ function openStockAge(i) {
 }
 
 function onOverviewClick(e) {
+  const more = e.target.closest('[data-ov-more]');
+  if (more) return openOvList(more.dataset.ovMore);
   const ageBar = e.target.closest('[data-age]');
   if (ageBar) return openStockAge(Number(ageBar.dataset.age));
   const monthBtn = e.target.closest('[data-ov-month]');
