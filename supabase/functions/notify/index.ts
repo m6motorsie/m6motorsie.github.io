@@ -12,6 +12,7 @@
 //   polish_requested { vehicle_id } Polish was asked for on a car     → the polish team (Polish job ticked)
 //   polish_suggested { vehicle_id } the polish team suggests a polish → the sales team
 //   smart_requested / smart_suggested { vehicle_id } the same for Smart Repair (054_*.sql)
+//   car_sold { vehicle_id, by } a car was marked sold (061_*.sql) → "sale alerts" people except who marked it
 //   delivery_moved { vehicle_id } a sold car's delivery day changed (055_*.sql)
 //                                → "sold alerts" + sold-cars people + whoever is working on it, except who moved it
 //   trade_wash_asked { trade_id } sales asked for a trade car to be washed → refresh people except who asked
@@ -153,6 +154,21 @@ async function deliveryMoved(vehicle_id: string) {
     url: `./?car=${v.id}`,
     tag: `moved-${v.id}`,
   }, { onlyUsers: [...people], exceptUser: v.delivery_moved_by ?? undefined }));
+}
+
+async function carSold(vehicle_id: string, by?: string) {
+  const { data: v } = await db.from("vehicles").select("*").eq("id", vehicle_id).maybeSingle();
+  if (!v || !v.sold_at || !recent(v.sold_at)) return json({ skipped: "not a new sale" });
+  if (!(await claim(`car_sold:${vehicle_id}:${v.sold_at}`))) return json({ skipped: "already sent" });
+  const { data: fans } = await db.from("profiles").select("id").eq("sale_alerts", true);
+  const when = v.delivery_date ? [dayOf(v.delivery_date), v.delivery_time].filter(Boolean).join(" ") : "";
+  return json(await send({
+    title: `💰 Sold: ${carOf(v)}`,
+    body: [plateOf(v), v.color, v.seller && `sold by ${v.seller}`, when && `delivery ${when}`]
+      .filter(Boolean).join(" · "),
+    url: `./?car=${v.id}`,
+    tag: `sold-${v.id}`,
+  }, { onlyUsers: (fans ?? []).map((p) => p.id as string), exceptUser: by || undefined }));
 }
 
 async function loanReturned(vehicle_id: string) {
@@ -466,7 +482,7 @@ Deno.serve(async (req) => {
   if (req.headers.get("x-m6-notify-secret") !== expectedSecret) {
     return json({ error: "unauthorized" }, 401);
   }
-  const { vehicle_id, issue_id, trade_id, supply_id, event = "new_stock" } = await req.json().catch(() => ({}));
+  const { vehicle_id, issue_id, trade_id, supply_id, by, event = "new_stock" } = await req.json().catch(() => ({}));
   if (event === "morning") return morning();
   if (event === "viewings_soon") return viewingsSoon();
   if (event === "supply_added") return supply_id ? supplyAdded(supply_id) : json({ error: "bad request" }, 400);
@@ -478,6 +494,7 @@ Deno.serve(async (req) => {
   if (event === "ready_doing" || event === "ready_done") return ready(vehicle_id, event);
   if (event === "loan_returned") return loanReturned(vehicle_id);
   if (event === "delivery_moved") return deliveryMoved(vehicle_id);
+  if (event === "car_sold") return carSold(vehicle_id, typeof by === "string" ? by : undefined);
   if (event === "viewing_booked") return viewingBooked(vehicle_id);
   if (event === "refresh_doing" || event === "refresh_done") return refresh(vehicle_id, event);
   if (event === "issue_added") return issueAdded(vehicle_id, issue_id);

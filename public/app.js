@@ -6,7 +6,7 @@ import { SUPABASE_URL, SUPABASE_ANON_KEY, LOGIN_DOMAIN, VAPID_PUBLIC_KEY } from 
 // ---------------------------------------------------------------------
 // Shown in the help sheet, so anyone can check their phone has the latest app.
 // Keep in step with the ?v= in index.html.
-const APP_VERSION = '180';
+const APP_VERSION = '181';
 const BUCKET = 'vehicle-photos';
 const PURGE_DAYS = 30;
 
@@ -3220,6 +3220,7 @@ function openNewPassword() {
 //                  (nothing ticked = a read-only summary; purely visual)
 //   handles_sold — can Start prep / Ready to go on sold cars (Delivered: can_testdrive)
 //   sold_alerts  — gets prep / ready notifications and the 8am list
+//   sale_alerts  — gets a notification when a car is marked sold (061)
 //   loan_alerts  — gets a notification when a car is back from loan
 //   can_dent / can_bodyshop — may use Dent / Bodyshop
 //   show_count   — sees "my cars this month"
@@ -3236,6 +3237,7 @@ function personTags(p) {
   if (jobs.length) tags.push(...jobs.map(j => `<span class="tag job">${esc(j)}</span>`));
   if (p.handles_sold) tags.push('<span class="tag sold">Prepares sold cars</span>');
   if (p.sold_alerts) tags.push('<span class="tag alerts">🔔 Sold notifications</span>');
+  if (p.sale_alerts) tags.push('<span class="tag alerts">💰 New sales</span>');
   if (p.can_dent) tags.push('<span class="tag dent">Dent</span>');
   if (p.can_finish_dent) tags.push('<span class="tag dent">✅ Dent done</span>');
   if (p.can_bodyshop) tags.push('<span class="tag body">Bodyshop</span>');
@@ -3302,6 +3304,7 @@ function openPerson(id) {
 
     <div class="section-label">Sold cars</div>
     ${sw('data-flag="sold_alerts"', p.sold_alerts, '🔔 Sold car notifications', 'Only notifications — no buttons. When prep starts or a car is ready, and the day’s list at 8am.')}
+    ${'sale_alerts' in p ? sw('data-flag="sale_alerts"', p.sale_alerts, '💰 New sale notifications', 'A notification the moment a car is marked sold: the car, the plate, who sold it and the delivery day.') : ''}
     ${sw('data-flag="handles_sold"', p.handles_sold, 'Start prep / Ready to go buttons', 'Only for the person who prepares sold cars (Ryann). Adds these buttons on every sold car.')}
 
     ${'can_testdrive' in p ? `<div class="section-label">Sales</div>
